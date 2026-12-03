@@ -8,6 +8,8 @@ import onnx
 import sympy
 from onnx import helper, numpy_helper
 
+from onnxslim.utils import normalize_axis
+
 
 def get_attribute(node, attr_name, default_value=None):
     """Retrieve the value of an attribute from an ONNX node.
@@ -149,8 +151,10 @@ def handle_negative_axis(axis, rank):
     Returns:
         A non-negative axis value.
     """
-    assert axis < rank and axis >= -rank
-    return axis if axis >= 0 else rank + axis
+    assert rank is not None
+    normalized = normalize_axis(axis, rank)
+    assert normalized is not None
+    return normalized
 
 
 def get_opset(mp, domain=None):

@@ -613,5 +613,106 @@ class TestTransposeAsReshapePattern(unittest.TestCase):
         model.ir_version = 7
         self._check(model, (10, 1, 768), expect_transpose_count=0, expect_reshape_count=1)
 
+
+class TestSplitConcatPattern(unittest.TestCase):
+    @staticmethod
+    def _split_concat_model(nodes, inputs, outputs):
+        graph = helper.make_graph(nodes, "split_concat", inputs, outputs)
+        return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+
+    def test_split_concat_reassembly(self):
+        cases = [(1, 1, (1,)), (8, 8, (8,)), ("B", 8, (8, 16))]
+        for batch_dim, part_count, batches in cases:
+            with self.subTest(batch_dim=batch_dim, part_count=part_count):
+                shape = [batch_dim, 3, 2, 2]
+                parts = [f"part_{i}" for i in range(part_count)]
+                split_axis, concat_axis = (-4, 0) if batch_dim == 8 else (0, -4)
+                model = self._split_concat_model(
+                    [
+                        helper.make_node("Split", ["x"], parts, axis=split_axis),
+                        helper.make_node("Concat", parts, ["y"], axis=concat_axis),
+                    ],
+                    [helper.make_tensor_value_info("x", TensorProto.FLOAT, shape)],
+                    [helper.make_tensor_value_info("y", TensorProto.FLOAT, shape)],
+                )
+                slimmed = onnxslim.slim(model)
+                onnx.checker.check_model(slimmed, full_check=True)
+                self.assertEqual([node.op_type for node in slimmed.graph.node], ["Identity"])
+                self.assertEqual(slimmed.graph.input[0].type, model.graph.input[0].type)
+                self.assertEqual(slimmed.graph.output[0], model.graph.output[0])
+
+                with tempfile.TemporaryDirectory() as directory:
+                    model_path = os.path.join(directory, "slimmed.onnx")
+                    onnx.save(slimmed, model_path)
+                    for batch in batches:
+                        data = np.arange(batch * 12, dtype=np.float32).reshape(batch, 3, 2, 2)
+                        np.testing.assert_array_equal(run_onnx(model_path, {"x": data})["y"], data)
+
+    def test_split_concat_before_consumer(self):
+        data = np.arange(-6, 6, dtype=np.float32).reshape(4, 3)
+        top, bottom = np.split(data, 2)
+        cases = [
+            (0, data, ["Relu"], "x"),
+            (1, np.concatenate([top, bottom], axis=1), ["Split", "Concat", "Relu"], "restored"),
+        ]
+        for concat_axis, restored, expected_ops, relu_input in cases:
+            with self.subTest(concat_axis=concat_axis):
+                model = self._split_concat_model(
+                    [
+                        helper.make_node("Split", ["x"], ["a", "b"], axis=0),
+                        helper.make_node("Concat", ["a", "b"], ["restored"], axis=concat_axis),
+                        helper.make_node("Relu", ["restored"], ["y"]),
+                    ],
+                    [helper.make_tensor_value_info("x", TensorProto.FLOAT, data.shape)],
+                    [helper.make_tensor_value_info("y", TensorProto.FLOAT, restored.shape)],
+                )
+                slimmed = onnxslim.slim(model)
+                onnx.checker.check_model(slimmed, full_check=True)
+                self.assertEqual([node.op_type for node in slimmed.graph.node], expected_ops)
+                self.assertEqual(list(slimmed.graph.node[-1].input), [relu_input])
+                with tempfile.TemporaryDirectory() as directory:
+                    model_path = os.path.join(directory, "slimmed.onnx")
+                    onnx.save(slimmed, model_path)
+                    output = run_onnx(model_path, {"x": data})["y"]
+                np.testing.assert_array_equal(output, np.maximum(restored, 0))
+
+    def test_split_concat_after_flattening(self):
+        cases = [
+            (["a", "b"], [], ["head", "x"]),
+            (["a", "b"], ["EliminationSplitConcat"], ["head", "a", "b"]),
+            (["b", "a"], [], ["head", "b", "a"]),
+        ]
+        x = np.arange(4, dtype=np.float32).reshape(4, 1)
+        head = np.array([[-1]], dtype=np.float32)
+        parts = dict(zip(("a", "b"), np.split(x, 2)))
+        for order, skip, expected_inputs in cases:
+            with self.subTest(order=order, skip=skip):
+                model = self._split_concat_model(
+                    [
+                        helper.make_node("Split", ["x"], ["a", "b"], axis=0),
+                        helper.make_node("Concat", ["head", order[0]], ["inner"], axis=0),
+                        helper.make_node("Concat", ["inner", order[1]], ["y"], axis=0),
+                    ],
+                    [
+                        helper.make_tensor_value_info("x", TensorProto.FLOAT, [4, 1]),
+                        helper.make_tensor_value_info("head", TensorProto.FLOAT, [1, 1]),
+                    ],
+                    [
+                        helper.make_tensor_value_info("y", TensorProto.FLOAT, [5, 1]),
+                        helper.make_tensor_value_info("a", TensorProto.FLOAT, [2, 1]),
+                    ],
+                )
+                slimmed = onnxslim.slim(model, skip_fusion_patterns=skip)
+                onnx.checker.check_model(slimmed, full_check=True)
+                self.assertEqual([node.op_type for node in slimmed.graph.node], ["Split", "Concat"])
+                self.assertEqual(list(slimmed.graph.node[-1].input), expected_inputs)
+                with tempfile.TemporaryDirectory() as directory:
+                    model_path = os.path.join(directory, "slimmed.onnx")
+                    onnx.save(slimmed, model_path)
+                    outputs = run_onnx(model_path, {"x": x, "head": head})
+                np.testing.assert_array_equal(outputs["y"], np.concatenate([head, *(parts[name] for name in order)]))
+                np.testing.assert_array_equal(outputs["a"], parts["a"])
+
+
 if __name__ == "__main__":
     unittest.main()

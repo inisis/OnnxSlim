@@ -5,6 +5,7 @@ import numpy as np
 import onnxslim.third_party.onnx_graphsurgeon as gs
 from onnxslim.third_party.onnx_graphsurgeon.exporters.onnx_exporter import dtype_to_onnx
 from onnxslim.third_party.onnx_graphsurgeon.ir.tensor import Constant, Variable
+from onnxslim.utils import normalize_axis
 
 logger = logging.getLogger("onnxslim")
 
@@ -192,9 +193,8 @@ def is_empty_along_axis(input, axis):
     input_shape = input.shape
     if input_shape is None:
         return False
-    if axis < 0:
-        axis += len(input_shape)
-    if not 0 <= axis < len(input_shape):
+    axis = normalize_axis(axis, len(input_shape))
+    if axis is None:
         return False
     dim = input_shape[axis]
     return isinstance(dim, int) and dim == 0
@@ -241,11 +241,8 @@ def is_noop_slice(node):
     # Check each axis
     ndim = len(data_shape)
     for start, end, axis, step in zip(starts, ends, axes, steps):
-        # Normalize negative axis
-        if axis < 0:
-            axis = ndim + axis
-
-        if axis < 0 or axis >= ndim:
+        axis = normalize_axis(axis, ndim)
+        if axis is None:
             return False
 
         dim_size = data_shape[axis]

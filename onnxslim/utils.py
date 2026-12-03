@@ -47,6 +47,18 @@ for onnx_name, ml_name, storage_name in candidates:
         )
 
 
+def normalize_axis(axis: int, rank: int | None) -> int | None:
+    """Normalize a tensor axis, returning None if it is out of range.
+
+    If the rank is unknown, return the axis unchanged.
+    """
+    if rank is None:
+        return axis
+    if axis < 0:
+        axis += rank
+    return axis if 0 <= axis < rank else None
+
+
 def init_logging(verbose=False):
     """Configure the logging settings for the application based on the verbosity level."""
     logger = logging.getLogger("onnxslim")

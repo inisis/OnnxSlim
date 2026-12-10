@@ -13,6 +13,9 @@
     <a href="https://pypi.org/project/onnxslim">
         <img src="https://static.pepy.tech/badge/onnxslim" />
     </a>   
+    <a href="https://py-code.org/search/?q=onnxslim">
+        <img src="https://py-code.org/badge/onnxslim.svg" alt="Used by" />
+    </a>
     <a href="https://github.com/inisis/onnxslim/actions/workflows/ci.yaml">
         <img src="https://github.com/inisis/onnxslim/actions/workflows/ci.yml/badge.svg" />
     </a>

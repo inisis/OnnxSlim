@@ -28,9 +28,16 @@ class ConvMulMatcher(PatternMatcher):
         mul_node = self.mul_0
         conv_weight = list(conv_node.inputs)[1]
         if len(conv_node.users) == 1 and conv_node.users[0] == mul_node and isinstance(mul_node.inputs[1], gs.Constant):
+            if not all(isinstance(value, gs.Constant) for value in conv_node.inputs[1:]):
+                return match_case
             mul_constant = mul_node.inputs[1].values
-            oc_axis = 0 if conv_node.op == "Conv" else 1 # output_channel_axis
-            if mul_constant.squeeze().ndim == 1 and mul_constant.squeeze().shape[0] == conv_weight.shape[oc_axis]:
+            # Broadcasting aligns from the right. A [C] vector scales the
+            # last spatial axis, even when its size happens to equal C.
+            oc_axis = 0 if conv_node.op == "Conv" else 1
+            rank = len(conv_weight.shape)
+            channels = conv_weight.shape[oc_axis]
+            scale_shape = (1,) * (rank - mul_constant.ndim) + mul_constant.shape
+            if channels != 1 and scale_shape == (1, channels) + (1,) * (rank - 2):
                 reshape_shape = [1] * len(conv_weight.values.shape)
                 reshape_shape[oc_axis] = -1
                 mul_scale_reshaped = mul_constant.squeeze().reshape(reshape_shape)

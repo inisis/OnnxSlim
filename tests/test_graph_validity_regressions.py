@@ -41,6 +41,30 @@ class TestGraphValidityRegressions(unittest.TestCase):
             np.testing.assert_allclose(expected[name], actual[name], rtol=1e-5, atol=1e-6)
         return optimized
 
+    def test_conv_mul_only_folds_channel_scales(self):
+        # Width equals the channel count. A length-two vector scales columns,
+        # while a [2, 1, 1] tensor scales channels under ONNX broadcasting.
+        shape = [1, 2, 1, 2]
+        feeds = {"X": np.arange(1, 5, dtype=np.float32).reshape(shape)}
+        for op in ("Conv", "ConvTranspose"):
+            for scale_shape in ((2,), (2, 1, 1)):
+                with self.subTest(op=op, scale_shape=scale_shape):
+                    model = make_model(
+                        "conv-mul-broadcast",
+                        [
+                            helper.make_node(op, ["X", "W"], ["C"]),
+                            helper.make_node("Mul", ["C", "scale"], ["Y"]),
+                        ],
+                        [("X", shape)],
+                        [("Y", TensorProto.FLOAT, shape)],
+                        {
+                            "W": np.ones((2, 2, 1, 1), dtype=np.float32),
+                            "scale": np.array([2, 3], dtype=np.float32).reshape(scale_shape),
+                        },
+                    )
+                    optimized = self.assert_slim_preserves(model, feeds)
+                    self.assertEqual(len(optimized.graph.node), 2 if scale_shape == (2,) else 1)
+
     def test_consecutive_reshape_keeps_zero_copy_semantics(self):
         model = make_model(
             "reshape-zero-copy",

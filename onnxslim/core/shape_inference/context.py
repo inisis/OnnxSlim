@@ -204,11 +204,16 @@ class InferenceContext:
     def add_suggested_merge(self, symbols, apply=False):
         """Add suggested merges for input symbols."""
         assert all((type(s) == str and s in self.symbolic_dims_) or is_literal(s) for s in symbols)
-        symbols = set(symbols)
+        # Keep set semantics while making every choice independent of hash
+        # iteration order. Prefer literals, then the lexically first symbol;
+        # this also gives stable tie-breaking for equally short expressions.
+        symbols = sorted(set(symbols), key=lambda s: (not is_literal(s), str(s)))
         for k, v in self.suggested_merge_.items():
             if k in symbols:
                 symbols.remove(k)
-                symbols.add(v)
+                if v not in symbols:
+                    symbols.append(v)
+        symbols.sort(key=lambda s: (not is_literal(s), str(s)))
         map_to = None
         # if there is literal, map to it first
         for s in symbols:
@@ -229,10 +234,10 @@ class InferenceContext:
         # when nothing to map to, use the shorter one
         if map_to is None:
             if self.verbose_ > 0:
-                logger.warning(f"Potential unsafe merge between symbolic expressions: ({','.join(symbols)})")
-            symbols_list = list(symbols)
-            lens = [len(s) for s in symbols_list]
-            map_to = symbols_list[lens.index(min(lens))]
+                logger.warning(
+                    f"Potential unsafe merge between symbolic expressions: ({','.join(map(str, symbols))})"
+                )
+            map_to = min(symbols, key=lambda s: (len(str(s)), str(s)))
             symbols.remove(map_to)
 
         for s in symbols:
@@ -265,7 +270,7 @@ class InferenceContext:
         if any(type(d) != str for d in dims):
             if not self.auto_merge_:
                 return None
-            unique_dims = list(set(dims))
+            unique_dims = sorted(set(dims), key=lambda d: (not is_literal(d), str(d)))
             is_int = [is_literal(d) for d in unique_dims]
             assert sum(is_int) <= 1
             if sum(is_int) == 1:

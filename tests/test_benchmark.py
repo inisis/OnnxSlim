@@ -14,18 +14,11 @@ MODELZOO_PATH = "/data/modelzoo"
 
 
 def bench_main(command):
-    result = subprocess.run(command, shell=True, capture_output=True, text=True)
-    return result
+    return subprocess.run(command, shell=True, capture_output=True, text=True)
 
 
 def bench_onnxslim(input, output):
     command = f"uv run onnxslim {input} {output}"
-    result = bench_main(command)
-    return result
-
-
-def bench_onnxsim(input, output):
-    command = f"onnxsim {input} {output}"
     result = bench_main(command)
     return result
 
@@ -75,7 +68,6 @@ class TestModelZoo:
         summary = {}
         summary["float"] = summarize_model(filename)
         summary["onnxslim"] = self.transform_and_check(name, filename, bench_onnxslim, "onnxslim", check_func)
-        summary["onnxsim"] = self.transform_and_check(name, filename, bench_onnxsim, "onnxsim", check_func)
         summary["polygraphy"] = self.transform_and_check(name, filename, bench_polygraphy, "polygraphy", check_func)
         summary["onnxruntime"] = self.transform_and_check(name, filename, bench_onnxruntime, "onnxruntime", check_func)
         summary_list = [summary for summary in summary.values() if summary is not None]

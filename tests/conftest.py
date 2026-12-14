@@ -15,8 +15,7 @@ def pytest_sessionfinish(session, exitstatus):
                 if v is not None
             }
 
-        # optimization_tools = ['float', 'onnxslim', 'onnxsim', 'polygraphy', 'onnxruntime']
-        optimization_tools = ["float", "onnxslim", "onnxsim", "polygraphy"]
+        optimization_tools = ["float", "onnxslim", "polygraphy"]
         colors = plt.get_cmap("tab10", len(optimization_tools))
         model_color_map = {key: colors(i) for i, key in enumerate(optimization_tools)}
 

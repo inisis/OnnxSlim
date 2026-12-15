@@ -41,6 +41,29 @@ class TestGraphValidityRegressions(unittest.TestCase):
             np.testing.assert_allclose(expected[name], actual[name], rtol=1e-5, atol=1e-6)
         return optimized
 
+    def test_pad_conv_respects_explicit_axes(self):
+        # Pad can specify just the spatial axes or list width before height.
+        shape = [1, 1, 2, 3]
+        feeds = {"X": np.arange(1, 7, dtype=np.float32).reshape(shape)}
+        for axes, pads in (([3, 2], [0, 0, 1, 1]), ([0, 1, 3, 2], [0, 0, 1, 0, 0, 0, 0, 1])):
+            with self.subTest(axes=axes):
+                model = make_model(
+                    "pad-conv-explicit-axes",
+                    [
+                        helper.make_node("Pad", ["X", "pads", "", "axes"], ["P"]),
+                        helper.make_node("Conv", ["P", "W"], ["Y"]),
+                    ],
+                    [("X", shape)],
+                    [("Y", TensorProto.FLOAT, [1, 1, 3, 4])],
+                    {
+                        "W": np.ones((1, 1, 1, 1), dtype=np.float32),
+                        "pads": np.array(pads, dtype=np.int64),
+                        "axes": np.array(axes, dtype=np.int64),
+                    },
+                    opset=18,
+                )
+                self.assert_slim_preserves(model, feeds)
+
     def test_conv_mul_only_folds_channel_scales(self):
         # Width equals the channel count. A length-two vector scales columns,
         # while a [2, 1, 1] tensor scales channels under ONNX broadcasting.

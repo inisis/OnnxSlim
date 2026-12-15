@@ -41,6 +41,11 @@ class PadConvMatcher(PatternMatcher):
             return match_case
 
         pad_inputs = len(pad_node.inputs)
+        # Since opset 18, explicit axes can reorder or omit dimensions.
+        # The slices below require pads in full input-dimension order.
+        if pad_inputs > 3 and pad_node.inputs[3].name:
+            return match_case
+
         auto_pad = conv_node.attrs.get("auto_pad", "NOTSET")
 
         if pad_inputs < 3 or (

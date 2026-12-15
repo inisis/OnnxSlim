@@ -41,6 +41,19 @@ class TestGraphValidityRegressions(unittest.TestCase):
             np.testing.assert_allclose(expected[name], actual[name], rtol=1e-5, atol=1e-6)
         return optimized
 
+    def test_concat_keeps_constant_empty_on_another_axis(self):
+        """A zero batch does not make the constant's three channels redundant."""
+        for axis in (1, -1):
+            with self.subTest(axis=axis):
+                model = make_model(
+                    "concat-empty-batch",
+                    [helper.make_node("Concat", ["X", "C"], ["Y"], axis=axis)],
+                    [("X", [0, 2])],
+                    [("Y", TensorProto.FLOAT, [0, 5])],
+                    {"C": np.empty((0, 3), dtype=np.float32)},
+                )
+                self.assert_slim_preserves(model, {"X": np.empty((0, 2), dtype=np.float32)})
+
     def test_pad_conv_respects_explicit_axes(self):
         # Pad can specify just the spatial axes or list width before height.
         shape = [1, 1, 2, 3]

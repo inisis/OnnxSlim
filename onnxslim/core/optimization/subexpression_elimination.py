@@ -70,8 +70,15 @@ def sequences_equal(seq1, seq2):
     return all(elem1 == elem2 for elem1, elem2 in zip(seq1, seq2))
 
 
+# Sampling ops draw a new sample per node, so merging two of them makes independent samples identical.
+# Nodes sharing an explicit seed produce the same stream and stay mergeable.
+RANDOM_OPS = frozenset({"RandomNormalLike", "RandomUniformLike", "Bernoulli", "Multinomial"})
+
+
 def can_be_replaced(node, other_node):
     """Check if two nodes can be replaced based on their operations, attributes, and inputs."""
+    if node.op in RANDOM_OPS and "seed" not in node.attrs:
+        return False
     attrs_match = (
         node.op == other_node.op and node.domain == other_node.domain and node.attrs == other_node.attrs
     )

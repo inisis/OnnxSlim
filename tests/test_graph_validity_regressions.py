@@ -245,6 +245,40 @@ class TestGraphValidityRegressions(unittest.TestCase):
         produced = {name for node in optimized.graph.node for name in node.output}
         self.assertTrue({"A", "D"}.issubset(produced))
 
+    def test_subexpression_elimination_keeps_independent_random_draws(self):
+        # Two RandomNormalLike nodes on the same input are two independent samples.
+        shape = [1, 8]
+        model = make_model(
+            "random-draws",
+            [
+                helper.make_node("RandomNormalLike", ["X"], ["A"]),
+                helper.make_node("RandomNormalLike", ["X"], ["B"]),
+                helper.make_node("Sub", ["A", "B"], ["Y"]),
+            ],
+            [("X", shape)],
+            [("Y", TensorProto.FLOAT, shape)],
+            {},
+        )
+        optimized = onnxslim.slim(model)
+        self.assertEqual([node.op_type for node in optimized.graph.node].count("RandomNormalLike"), 2)
+
+    def test_subexpression_elimination_merges_seeded_random_draws(self):
+        # With the same explicit seed both nodes produce the same stream.
+        shape = [1, 8]
+        model = make_model(
+            "seeded-random-draws",
+            [
+                helper.make_node("RandomNormalLike", ["X"], ["A"], seed=1.0),
+                helper.make_node("RandomNormalLike", ["X"], ["B"], seed=1.0),
+                helper.make_node("Sub", ["A", "B"], ["Y"]),
+            ],
+            [("X", shape)],
+            [("Y", TensorProto.FLOAT, shape)],
+            {},
+        )
+        optimized = onnxslim.slim(model)
+        self.assertEqual([node.op_type for node in optimized.graph.node].count("RandomNormalLike"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

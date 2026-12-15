@@ -8,6 +8,7 @@ on:
 jobs:
   benchmark:
     runs-on: self-hosted
+    timeout-minutes: 120
 
     steps:
       - uses: actions/checkout@v3

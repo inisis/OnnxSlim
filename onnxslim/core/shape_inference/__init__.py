@@ -82,7 +82,10 @@ class ShapeInferencer:
 
             ctx.input_symbols_.update([d for d in input_shape if type(d) == str])
 
-        for s in ctx.input_symbols_:
+        # Sets are useful for membership checks, but their iteration order can
+        # vary with PYTHONHASHSEED. Keep symbolic-dimension registration stable
+        # because insertion order is later used when expressions are emitted.
+        for s in sorted(ctx.input_symbols_):
             if s in ctx.suggested_merge_:
                 s_merge = ctx.suggested_merge_[s]
                 assert s_merge in ctx.symbolic_dims_

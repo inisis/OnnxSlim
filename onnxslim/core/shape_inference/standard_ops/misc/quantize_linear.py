@@ -8,6 +8,7 @@ from onnx import helper
 
 from ...base import ShapeHandler
 from ...registry import register_shape_handler
+from ...utils import get_attribute
 
 
 class QuantizeLinearHandler(ShapeHandler):
@@ -18,7 +19,7 @@ class QuantizeLinearHandler(ShapeHandler):
         return "QuantizeLinear"
 
     def infer_shape(self, node, ctx) -> None:
-        output_dtype = onnx.TensorProto.UINT8
+        output_dtype = get_attribute(node, "output_dtype") or onnx.TensorProto.UINT8
         if len(node.input) > 2 and node.input[2]:
             output_dtype = ctx.known_vi_[node.input[2]].type.tensor_type.elem_type
         output_shape = ctx.get_shape(node, 0)

@@ -631,15 +631,12 @@ class InferenceContext:
         for i_o in range(len(node.output)):
             o = node.output[i_o]
             if o:
-                out = model.graph.output[i_o]
+                out = make_named_value_info(o) if skip_infer else model.graph.output[i_o]
                 if not out.type.WhichOneof("value") and o in self.known_vi_:
                     continue
 
                 vi = self.out_mp_.graph.value_info.add()
-                if not skip_infer:
-                    vi.CopyFrom(out)
-                else:
-                    vi.name = o
+                vi.CopyFrom(out)
                 self.known_vi_[o] = vi
 
     # Helper methods for checking none dims

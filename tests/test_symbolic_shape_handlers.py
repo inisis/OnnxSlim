@@ -4,6 +4,7 @@ import numpy as np
 import onnx
 from onnx import helper, numpy_helper, TensorProto
 from onnxslim.core import shape_infer
+from onnxslim.core.shape_inference import ShapeInferencer
 
 
 def value_info_shape(value_info):
@@ -98,3 +99,28 @@ def test_handlers_match_onnx_for_concrete_shapes():
 
     for model in models:
         assert output_shape(model) == onnx_output_shape(model)
+
+
+def test_quantize_dequantize_honor_output_dtype():
+    graph = helper.make_graph(
+        [
+            helper.make_node(
+                "QuantizeLinear", ["input", "scale"], ["q"], output_dtype=TensorProto.INT8
+            ),
+            helper.make_node(
+                "DequantizeLinear", ["q", "scale"], ["output"], output_dtype=TensorProto.FLOAT16
+            ),
+        ],
+        "qdq",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", 4])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT16, ["N", 4])],
+        [helper.make_tensor("scale", TensorProto.FLOAT, [], [0.5])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 23)])
+
+    inferred = ShapeInferencer.infer_shapes(model)
+    onnx.checker.check_model(inferred)
+    values = {vi.name: vi for vi in inferred.graph.value_info}
+    assert values["q"].type.tensor_type.elem_type == TensorProto.INT8
+    assert inferred.graph.output[0].type.tensor_type.elem_type == TensorProto.FLOAT16
+    assert value_info_shape(inferred.graph.output[0]) == ["N", 4]

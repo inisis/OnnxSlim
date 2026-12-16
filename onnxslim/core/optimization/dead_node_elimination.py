@@ -111,9 +111,8 @@ def dead_node_elimination(graph, is_subgraph=False):
             for input in list(node.inputs):
                 if len(node.inputs) == 1:
                     break
-                if isinstance(input, Constant) and input.values.size == 0:
-                    node.inputs.remove(input)
-                elif isinstance(input, Variable) and is_empty_along_axis(input, axis):
+                # A zero dimension elsewhere still contributes to the concatenated extent.
+                if is_empty_along_axis(input, axis):
                     node.inputs.remove(input)
             if len(node.inputs) == 1:
                 input_is_graph_output = any(node.inputs[0] is output for output in graph.outputs)

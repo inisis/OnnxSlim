@@ -54,8 +54,27 @@ def _ranges(data, start, end, field_number):
             raise _UnsupportedWireFormat
 
 
+def _constant(data, left, right):
+    """Return a standard Constant node and the bounds of its single value tensor."""
+    attrs = list(_ranges(data, left, right, onnx.NodeProto.ATTRIBUTE_FIELD_NUMBER))
+    if len(attrs) != 1:
+        return None
+    tag, start, end = attrs[0]
+    node = onnx.NodeProto.FromString(data[left:tag] + data[end:right])
+    if node.op_type != "Constant" or node.domain not in ("", "ai.onnx"):
+        return None
+    tensors = list(_ranges(data, start, end, onnx.AttributeProto.T_FIELD_NUMBER))
+    if len(tensors) != 1:
+        return None
+    tag, begin, stop = tensors[0]
+    attr = node.attribute.add()
+    attr.ParseFromString(data[start:tag] + data[stop:end])
+    if attr.name != "value" or attr.type != onnx.AttributeProto.TENSOR:
+        return None
+    return node, begin, stop
+
+
 def _parse(data, name, implicit_locations):
-    # Only inspect the three levels leading to graph.initializer.raw_data.
     # Protobuf itself decodes all metadata, typed values and nested graphs.
     graphs = list(_ranges(data, 0, len(data), onnx.ModelProto.GRAPH_FIELD_NUMBER))
     if len(graphs) != 1:
@@ -64,7 +83,21 @@ def _parse(data, name, implicit_locations):
     model = onnx.ModelProto.FromString(data[:tag] + data[end:])
     graph = model.graph
     cursor = start
-    for tag, left, right in _ranges(data, start, end, onnx.GraphProto.INITIALIZER_FIELD_NUMBER):
+    # Nodes and initializers can appear in any order on the wire.
+    candidates = sorted(
+        (tag, left, right, field)
+        for field in (onnx.GraphProto.NODE_FIELD_NUMBER, onnx.GraphProto.INITIALIZER_FIELD_NUMBER)
+        for tag, left, right in _ranges(data, start, end, field)
+        if right - left >= MIN_WEIGHT_SIZE
+    )
+    for tag, left, end_field, field in candidates:
+        right = end_field
+        node = None
+        if field == onnx.GraphProto.NODE_FIELD_NUMBER:
+            constant = _constant(data, left, right)
+            if constant is None:
+                continue
+            node, left, right = constant
         if right - left < MIN_WEIGHT_SIZE:
             continue
         raw = list(_ranges(data, left, right, onnx.TensorProto.RAW_DATA_FIELD_NUMBER))
@@ -74,7 +107,11 @@ def _parse(data, name, implicit_locations):
         if stop - offset < MIN_WEIGHT_SIZE:
             continue
         graph.MergeFromString(data[cursor:tag])
-        tensor = graph.initializer.add()
+        if node is None:
+            tensor = graph.initializer.add()
+        else:
+            graph.node.append(node)
+            tensor = graph.node[-1].attribute[0].t
         tensor.ParseFromString(data[left:raw_tag] + data[stop:right])
         if tensor.external_data or tensor.data_location == onnx.TensorProto.EXTERNAL:
             raise _UnsupportedWireFormat
@@ -84,7 +121,7 @@ def _parse(data, name, implicit_locations):
         tensor.raw_data = b""
         onnx.external_data_helper.set_external_data(tensor, name, offset, stop - offset)
         tensor.ClearField("raw_data")
-        cursor = right
+        cursor = end_field
     graph.MergeFromString(data[cursor:end])
     return model
 

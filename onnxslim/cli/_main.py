@@ -101,7 +101,8 @@ def _slim(model, *args, **kwargs):
             elif model_check or dtype or os.getenv("ONNXSLIM_DEBUG"):
                 model = onnx.load(model)
             else:
-                model = load_model(model)
+                defer_constants = MAX_ITER > 0 and "constant_folding" not in (skip_optimizations or ())
+                model = load_model(model, defer_constants=defer_constants)
         else:
             model_name = "OnnxModel"
 

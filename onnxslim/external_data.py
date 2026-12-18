@@ -47,15 +47,25 @@ def materialize_model(model):
     return model
 
 
-def load_model(path):
+def load_model(path, *, defer_constants=False):
     if not hasattr(external, "_get_all_tensors") or not hasattr(external, "_get_initializer_tensors"):
         return onnx.load(path)
     model = load_graph(path, implicit_locations.get())
-    # Only top-level dense initializers participate in streaming. Resolve
-    # attributes and nested graphs now, before they can move between graphs.
-    weights = {w.name: w for w in model.graph.initializer}
+    # Constant folding promotes these attributes to streamable initializers.
+    deferred = list(model.graph.initializer)
+    if defer_constants:
+        deferred.extend(
+            node.attribute[0].t
+            for node in model.graph.node
+            if node.op_type == "Constant"
+            and node.domain in ("", "ai.onnx")
+            and len(node.attribute) == 1
+            and node.attribute[0].name == "value"
+            and node.attribute[0].HasField("t")
+        )
+    deferred_ids = {id(tensor) for tensor in deferred}
     for tensor in external._get_all_tensors(model):
-        if weights.get(tensor.name) is not tensor:
+        if id(tensor) not in deferred_ids:
             materialize(tensor)
     return model
 
@@ -109,3 +119,26 @@ def external_equal(left, right):
         if field.name not in ("name", "external_data") and getattr(left, field.name) != getattr(right, field.name):
             return False
     return True
+
+
+def prepare_shape_inference(model):
+    """Keep weights deferred when ONNX only needs their type and dimensions."""
+    if source_dir.get() is None:
+        return
+    pending = {w.name: w for w in model.graph.initializer if external.uses_external_data(w)}
+    if not pending:
+        return
+    # Unknown operators and subgraphs can consume actual initializer values.
+    # Shape inference can silently omit dimensions if they are unavailable.
+    for node in model.graph.node:
+        if any(attr.type in (onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS) for attr in node.attribute):
+            materialize_model(model)
+            return
+        for index, name in enumerate(node.input):
+            if name not in pending:
+                continue
+            if node.domain in ("", "ai.onnx") and (
+                node.op_type in ("MatMul", "Gemm", "Conv", "ConvTranspose") or (node.op_type == "Gather" and index == 0)
+            ):
+                continue
+            materialize(pending.pop(name))

@@ -14,6 +14,7 @@ from onnxslim.core.optimization import OptimizationSettings, optimize_model
 from onnxslim.third_party.onnx_graphsurgeon.exporters.onnx_exporter import dtype_to_onnx
 from onnxslim.third_party.onnx_graphsurgeon.ir.tensor import Constant
 from onnxslim.third_party.symbolic_shape_infer import SymbolicShapeInference
+from onnxslim.external_data import materialize, prepare_shape_inference
 from onnxslim.utils import save
 
 logger = logging.getLogger("onnxslim")
@@ -134,9 +135,7 @@ def shape_infer(model: onnx.ModelProto):
         model = SymbolicShapeInference.infer_shapes(model, auto_merge=AUTO_MERGE)
     except Exception as err:
         logger.debug(f"onnxruntime shape infer failed, try onnx shape infer. {err}")
-        from onnxslim.external_data import materialize_model
-
-        materialize_model(model)
+        prepare_shape_inference(model)
         if model.ByteSize() >= checker.MAXIMUM_PROTOBUF:
             tmp_dir = tempfile.TemporaryDirectory()
             tmp_path = os.path.join(tmp_dir.name, "tmp.onnx")
@@ -169,6 +168,13 @@ def optimize(
         logger.debug("Finish constant folding.")
     logger.debug("Start optimize model.")
     model = optimize_model(graph, skip_fusion_patterns, reuse_model=model if reuse_model else None)
+    # Constants that were not lowered (e.g. direct graph outputs) still need
+    # inline attribute data for shape inference and standalone serialization.
+    for node in model.graph.node:
+        if node.op_type == "Constant":
+            for attr in node.attribute:
+                if attr.HasField("t"):
+                    materialize(attr.t)
     logger.debug("Finish optimize model.")
     if DEBUG:
         onnx.save(model, "debug_slim.onnx")

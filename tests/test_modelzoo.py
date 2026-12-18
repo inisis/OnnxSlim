@@ -263,7 +263,8 @@ class TestModelZoo:
             slim(filename, os.path.join(tempdir, f"{name}_slim.onnx"))
             summary = summarize_model(os.path.join(tempdir, f"{name}_slim.onnx"), tag=request.node.name)
             assert summary.op_type_counts["Transpose"] == 111
-            assert summary.op_type_counts["Reshape"] == 170
+            # Shape inference folds Range.2 and Reshape.377 into the constant [[0]].
+            assert summary.op_type_counts["Reshape"] == 169
 
     def test_no_nms_model(self, request):
         name = request.node.originalname[len("test_") :]

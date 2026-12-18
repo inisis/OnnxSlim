@@ -462,7 +462,9 @@ class ShapeInferencer:
             return in_mp
         if onnx_opset < 7:
             logger.warning("Falling back to ONNX shape inference for models below opset 7.")
-            return onnx.shape_inference.infer_shapes(in_mp)
+            from onnxslim.external_data import materialize_model
+
+            return onnx.shape_inference.infer_shapes(materialize_model(in_mp))
 
         inferencer = ShapeInferencer(int_max, auto_merge, guess_output_rank, verbose)
 

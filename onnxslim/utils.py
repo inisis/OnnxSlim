@@ -530,21 +530,31 @@ def save(
             logger.warning("Model too large and cannot be checked.")
 
     if model_path:  # model larger than 2GB can be saved, but compiler like trtexec won't parse it
-        if get_initializer_size(model) <= checker.MAXIMUM_PROTOBUF and not save_as_external_data:
-            onnx.save(model, model_path)
+        size = get_initializer_size(model)
+        if size <= checker.MAXIMUM_PROTOBUF and not save_as_external_data:
+            from onnxslim.streaming import save_inline
+
+            save_inline(model, model_path, size)
         else:
             import os
 
-            location = f"{os.path.basename(model_path)}.data"
-            if os.path.exists(location):
-                os.remove(location)
-            onnx.save(
-                model,
-                model_path,
-                save_as_external_data=True,
-                all_tensors_to_one_file=True,
-                location=location,
-            )
+            from onnxslim.external_data import can_stream, materialize_model, source_dir
+            from onnxslim.streaming import save_external
+
+            if source_dir.get() is not None and can_stream() and any(w.external_data for w in model.graph.initializer):
+                save_external(model, model_path)
+            else:
+                materialize_model(model)
+                location = f"{os.path.basename(model_path)}.data"
+                if os.path.exists(location):
+                    os.remove(location)
+                onnx.save(
+                    model,
+                    model_path,
+                    save_as_external_data=True,
+                    all_tensors_to_one_file=True,
+                    location=location,
+                )
             logger.debug("Model too large and saved as external data automatically.")
 
             if model_info:

@@ -10,6 +10,7 @@ import onnx
 import sympy
 from onnx import helper, numpy_helper, shape_inference
 
+from onnxslim.external_data import materialize
 from onnxslim.third_party._sympy.functions import FloorDiv
 from onnxslim.third_party._sympy.printers import PythonPrinter as _PythonPrinter
 
@@ -155,7 +156,9 @@ class InferenceContext:
         """Retrieve the value associated with a node's input index."""
         name = node.input[idx]
         assert name in self.sympy_data_ or name in self.initializers_
-        return self.sympy_data_[name] if name in self.sympy_data_ else numpy_helper.to_array(self.initializers_[name])
+        if name in self.sympy_data_:
+            return self.sympy_data_[name]
+        return numpy_helper.to_array(materialize(self.initializers_[name]))
 
     def try_get_value(self, node, idx):
         """Try to retrieve the value associated with a node's input index."""
@@ -585,7 +588,7 @@ class InferenceContext:
                 or node.op_type == "ReduceMin"
             ):
                 initializers = [
-                    self.initializers_[name]
+                    materialize(self.initializers_[name])
                     for name in node.input
                     if (name in self.initializers_ and name not in self.graph_inputs_)
                 ]
@@ -631,9 +634,10 @@ class InferenceContext:
         for i_o in range(len(node.output)):
             o = node.output[i_o]
             if o:
-                out = model.graph.output[i_o]
-                if not out.type.WhichOneof("value") and o in self.known_vi_:
-                    continue
+                if not skip_infer:
+                    out = model.graph.output[i_o]
+                    if not out.type.WhichOneof("value") and o in self.known_vi_:
+                        continue
 
                 vi = self.out_mp_.graph.value_info.add()
                 if not skip_infer:

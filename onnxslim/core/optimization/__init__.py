@@ -51,7 +51,12 @@ class OptimizationSettings:
         return any([getattr(cls, key) for key in cls.keys()])
 
 
-def optimize_model(model: onnx.ModelProto | gs.Graph, skip_fusion_patterns: str | None = None) -> onnx.ModelProto:
+def optimize_model(
+    model: onnx.ModelProto | gs.Graph,
+    skip_fusion_patterns: str | None = None,
+    *,
+    reuse_model: onnx.ModelProto | None = None,
+) -> onnx.ModelProto:
     """Optimize and transform the given ONNX model using various fusion patterns and graph rewriting techniques."""
     graph = model if isinstance(model, gs.Graph) else gs.import_onnx(model)
     if OptimizationSettings.graph_fusion:
@@ -73,7 +78,7 @@ def optimize_model(model: onnx.ModelProto | gs.Graph, skip_fusion_patterns: str 
         logger.debug("Start weight_tying.")
         tie_weights(graph)
         logger.debug("Finish weight_tying.")
-    model = gs.export_onnx(graph)
+    model = gs.export_onnx(graph, reuse_model=reuse_model)
 
     return model
 

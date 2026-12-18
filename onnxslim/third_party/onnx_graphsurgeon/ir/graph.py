@@ -739,6 +739,8 @@ class Graph:
             export_onnx,
         )
 
+        from onnxslim.external_data import materialize_model
+
         custom_should_exclude_node = misc.default_value(should_exclude_node, lambda node: False)
 
         # Don't fold nodes with attribute values which are variable.
@@ -1108,7 +1110,7 @@ class Graph:
                     import onnxruntime as onnxrt
 
                     sess = onnxrt.InferenceSession(
-                        export_onnx(part, do_type_check=False).SerializeToString(),
+                        materialize_model(export_onnx(part, do_type_check=False)).SerializeToString(),
                         providers=ORT_PROVIDERS,
                     )
                     values = sess.run(names, {})
@@ -1174,7 +1176,7 @@ class Graph:
                     import onnx
                     import onnxruntime as onnxrt
 
-                    onnx_model = export_onnx(graph_clone, do_type_check=False)
+                    onnx_model = materialize_model(export_onnx(graph_clone, do_type_check=False))
                     if onnx_model.ByteSize() >= onnx.checker.MAXIMUM_PROTOBUF:
                         tmp_dir = tempfile.TemporaryDirectory()
                         tmp_path = os.path.join(tmp_dir.name, "tmp.onnx")

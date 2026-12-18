@@ -153,7 +153,8 @@ class OnnxExporter(BaseExporter):
             onnx_tensor = constant_to_onnx_tensor(tensor)
 
             if tensor.data_location is not None:
-                onnx_tensor.data_location = tensor.data_location
+                # A newly computed array has inline bytes and no external location.
+                onnx_tensor.data_location = onnx.TensorProto.DEFAULT
         return onnx_tensor
 
     @staticmethod
@@ -289,6 +290,7 @@ class OnnxExporter(BaseExporter):
         tensor_map: OrderedDict[str, Tensor] | None = None,
         subgraph_tensor_map: OrderedDict[str, Tensor] | None = None,
         do_type_check=True,
+        deferred_initializers: list[onnx.TensorProto] | None = None,
     ) -> None:
         """
         Export an onnx-graphsurgeon Graph to an ONNX GraphProto.
@@ -347,8 +349,11 @@ class OnnxExporter(BaseExporter):
         graph_proto.name = graph.name
         graph_proto.input.extend(inputs)
         graph_proto.output.extend(outputs)
-        for init in initializer:
-            graph_proto.initializer.add().CopyFrom(init)
+        if deferred_initializers is None:
+            for init in initializer:
+                graph_proto.initializer.add().CopyFrom(init)
+        else:
+            deferred_initializers.extend(initializer)
         for sparse in sparse_initializer:
             graph_proto.sparse_initializer.add().CopyFrom(sparse)
         graph_proto.value_info.extend(value_info)
@@ -358,7 +363,40 @@ class OnnxExporter(BaseExporter):
         return graph_proto
 
 
-def export_onnx(graph: Graph, do_type_check=True, **kwargs) -> onnx.ModelProto:
+def _reuse_initializers(target, model, initializers):
+    """Merge the exported graph into an owned model, keeping unchanged weights in their protobuf arena."""
+    # Keep only exact TensorProto objects. A replacement can have the same name and shape.
+    exported_ids = {id(tensor) for tensor in initializers}
+    weights = target.graph.initializer
+    retained = {id(tensor) for tensor in weights if id(tensor) in exported_ids}
+    if not retained:
+        for init in initializers:
+            model.graph.initializer.add().CopyFrom(init)
+        return model
+
+    # The graph can still reference metadata and opsets from target until export is complete.
+    for field, _ in target.ListFields():
+        if field.name != "graph":
+            target.ClearField(field.name)
+    for field, _ in target.graph.ListFields():
+        if field.name != "initializer":
+            target.graph.ClearField(field.name)
+    target.MergeFrom(model)
+
+    # Partition before truncating so deletion does not shift the entire list for each removed weight.
+    if len(retained) != len(weights):
+        weights.sort(key=lambda tensor: id(tensor) not in retained)
+        del weights[len(retained) :]
+    for tensor in initializers:
+        if id(tensor) not in retained:
+            weights.add().CopyFrom(tensor)
+    # Match the order of a fresh export, including newly folded constants.
+    order = {tensor.name: i for i, tensor in enumerate(initializers)}
+    weights.sort(key=lambda tensor: order[tensor.name])
+    return target
+
+
+def export_onnx(graph: Graph, do_type_check=True, *, reuse_model=None, **kwargs) -> onnx.ModelProto:
     """
     Exports an onnx-graphsurgeon Graph to an ONNX model.
 
@@ -367,6 +405,7 @@ def export_onnx(graph: Graph, do_type_check=True, **kwargs) -> onnx.ModelProto:
 
         do_type_check (bool): Whether to check that input and output tensors have data types defined, and fail if not.
                               Defaults to True.
+        reuse_model: Optional owned model whose initializer storage may be reused in place.
         kwargs: Additional arguments to onnx.helper.make_model
 
     Returns:
@@ -393,8 +432,14 @@ def export_onnx(graph: Graph, do_type_check=True, **kwargs) -> onnx.ModelProto:
         )
 
     model = ModelProto()  # create in advance to avoid unnecessary copy
+    deferred = [] if reuse_model is not None else None
     OnnxExporter.export_graph(
-        model.graph, graph, tensor_map=graph.tensors(), subgraph_tensor_map=intersection, do_type_check=do_type_check
+        model.graph,
+        graph,
+        tensor_map=graph.tensors(),
+        subgraph_tensor_map=intersection,
+        do_type_check=do_type_check,
+        deferred_initializers=deferred,
     )
     onnx_functions = [OnnxExporter.export_function(func) for func in graph.functions]
     kwargs["functions"] = onnx_functions
@@ -429,4 +474,6 @@ def export_onnx(graph: Graph, do_type_check=True, **kwargs) -> onnx.ModelProto:
         model.metadata_props.extend(graph.metadata_props)
     model.producer_name = graph.producer_name
     model.producer_version = graph.producer_version
+    if reuse_model is not None:
+        return _reuse_initializers(reuse_model, model, deferred)
     return model

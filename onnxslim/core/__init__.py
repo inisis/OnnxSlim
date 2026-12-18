@@ -134,6 +134,9 @@ def shape_infer(model: onnx.ModelProto):
         model = SymbolicShapeInference.infer_shapes(model, auto_merge=AUTO_MERGE)
     except Exception as err:
         logger.debug(f"onnxruntime shape infer failed, try onnx shape infer. {err}")
+        from onnxslim.external_data import materialize_model
+
+        materialize_model(model)
         if model.ByteSize() >= checker.MAXIMUM_PROTOBUF:
             tmp_dir = tempfile.TemporaryDirectory()
             tmp_path = os.path.join(tmp_dir.name, "tmp.onnx")
@@ -149,7 +152,13 @@ def shape_infer(model: onnx.ModelProto):
     return model
 
 
-def optimize(model: onnx.ModelProto, skip_fusion_patterns: str | None = None, size_threshold: int | None = None):
+def optimize(
+    model: onnx.ModelProto,
+    skip_fusion_patterns: str | None = None,
+    size_threshold: int | None = None,
+    *,
+    reuse_model: bool = False,
+):
     """Optimize the given ONNX model with options to skip specific fusion patterns and return the optimized model."""
     logger.debug("Start converting model to gs.")
     graph = gs.import_onnx(model).toposort()
@@ -159,7 +168,7 @@ def optimize(model: onnx.ModelProto, skip_fusion_patterns: str | None = None, si
         graph.fold_constants(size_threshold=size_threshold).cleanup().toposort()
         logger.debug("Finish constant folding.")
     logger.debug("Start optimize model.")
-    model = optimize_model(graph, skip_fusion_patterns)
+    model = optimize_model(graph, skip_fusion_patterns, reuse_model=model if reuse_model else None)
     logger.debug("Finish optimize model.")
     if DEBUG:
         onnx.save(model, "debug_slim.onnx")

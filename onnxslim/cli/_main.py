@@ -5,7 +5,41 @@ import onnx
 from onnxslim.argparser import OnnxSlimKwargs
 
 
+def _graph_state(model: onnx.ModelProto) -> tuple:
+    """Keep references to the previous pass without importing another GraphSurgeon graph.
+
+    The exporter replaces graph fields and only retains unchanged initializers.
+    Tuples detach the repeated containers, so comparison skips identical weights.
+    """
+    graph = model.graph
+    return (
+        tuple(graph.node),
+        tuple(graph.input),
+        tuple(graph.output),
+        tuple(graph.value_info),
+        tuple(graph.initializer),
+        tuple(graph.sparse_initializer),
+        tuple(model.opset_import),
+        tuple(model.functions),
+    )
+
+
 def slim(model: str | onnx.ModelProto | list[str | onnx.ModelProto], *args, **kwargs: OnnxSlimKwargs):
+    from pathlib import Path
+
+    from onnxslim.external_data import implicit_locations, source_dir
+
+    directory = str(Path(model).absolute().parent) if isinstance(model, str) else None
+    token = source_dir.set(directory)
+    locations_token = implicit_locations.set(set())
+    try:
+        return _slim(model, *args, **kwargs)
+    finally:
+        implicit_locations.reset(locations_token)
+        source_dir.reset(token)
+
+
+def _slim(model, *args, **kwargs):
     import os
     import time
     from pathlib import Path
@@ -20,10 +54,10 @@ def slim(model: str | onnx.ModelProto | list[str | onnx.ModelProto], *args, **kw
         output_modification,
         shape_infer,
     )
+    from onnxslim.external_data import load_model, materialize_model
     from onnxslim.utils import (
         TensorInfo,
         check_onnx,
-        check_point,
         check_result,
         dump_model_info_to_disk,
         init_logging,
@@ -60,7 +94,14 @@ def slim(model: str | onnx.ModelProto | list[str | onnx.ModelProto], *args, **kw
     def get_info(model, inspect=False):
         if isinstance(model, str):
             model_name = Path(model).name
-            model = onnx.load(model)
+            if inspect:
+                from onnxslim.embedded import load_graph
+
+                model = load_graph(model, set())
+            elif model_check or dtype or os.getenv("ONNXSLIM_DEBUG"):
+                model = onnx.load(model)
+            else:
+                model = load_model(model)
         else:
             model_name = "OnnxModel"
 
@@ -73,6 +114,7 @@ def slim(model: str | onnx.ModelProto | list[str | onnx.ModelProto], *args, **kw
 
         return model_info
 
+    owns_model = isinstance(model, str)
     if isinstance(model, list):
         model_info_list = [get_info(m, inspect=True) for m in model]
 
@@ -103,13 +145,15 @@ def slim(model: str | onnx.ModelProto | list[str | onnx.ModelProto], *args, **kw
 
     OptimizationSettings.reset(skip_optimizations)
     if OptimizationSettings.enabled():
-        graph_check_point = check_point(model)
+        graph_check_point = _graph_state(model)
         while MAX_ITER > 0:
             logger.debug(f"iter: {MAX_ITER}")
-            model = optimize(model, skip_fusion_patterns, size_threshold)
+            # Only reuse protobuf storage loaded here or returned by a previous pass.
+            model = optimize(model, skip_fusion_patterns, size_threshold, reuse_model=owns_model)
+            owns_model = True
             if not no_shape_infer:
                 model = shape_infer(model)
-            graph = check_point(model)
+            graph = _graph_state(model)
             if graph == graph_check_point:
                 logger.debug(f"converged at iter: {MAX_ITER}")
                 break
@@ -132,7 +176,7 @@ def slim(model: str | onnx.ModelProto | list[str | onnx.ModelProto], *args, **kw
             return None
 
     if not output_model:
-        return model
+        return materialize_model(model)
 
     slimmed_info = summarize_model(model, output_model)
     save(model, output_model, model_check, save_as_external_data, slimmed_info)

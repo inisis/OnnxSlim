@@ -311,7 +311,9 @@ class LazyValues:
                 f"If this is not what you intended, please avoid accessing the values of this constant tensor."
             )
 
-        return np.array(onnx.numpy_helper.to_array(self.tensor))
+        from onnxslim.external_data import materialize
+
+        return np.array(onnx.numpy_helper.to_array(materialize(self.tensor)))
 
     def __str__(self):
         """Returns a formatted string representation of the LazyValues object indicating its shape and dtype."""
@@ -325,6 +327,26 @@ class LazyValues:
         """Perform a check to see if two variables are equal."""
         if not isinstance(other, LazyValues):
             return False
+
+        # Accessing raw_data through getattr creates a Python bytes copy of each weight.
+        if self.tensor is other.tensor:
+            return True
+        if self.tensor.DESCRIPTOR.name == "TensorProto" and other.tensor.DESCRIPTOR.name == "TensorProto":
+            from onnx.external_data_helper import uses_external_data
+
+            from onnxslim.external_data import can_stream, external_equal, materialize, source_dir
+
+            if (
+                source_dir.get() is not None
+                and uses_external_data(self.tensor)
+                and uses_external_data(other.tensor)
+                and can_stream()
+            ):
+                return external_equal(self.tensor, other.tensor)
+            materialize(self.tensor)
+            materialize(other.tensor)
+        if getattr(self.tensor, "name", None) == getattr(other.tensor, "name", None):
+            return self.tensor == other.tensor
 
         for field in self.tensor.DESCRIPTOR.fields:
             if field.name == "name":

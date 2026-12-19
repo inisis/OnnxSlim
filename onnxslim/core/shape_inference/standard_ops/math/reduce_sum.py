@@ -35,6 +35,8 @@ class ReduceSumHandler(ShapeHandler):
                 shape = ctx.get_shape(node, 0)
                 output_shape = []
                 axes = [handle_negative_axis(a, len(shape)) for a in axes]
+                if not axes and not get_attribute(node, "noop_with_empty_axes", 0):
+                    axes = list(range(len(shape)))
                 for i, d in enumerate(shape):
                     if i in axes:
                         if keep_dims:

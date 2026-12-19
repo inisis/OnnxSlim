@@ -98,3 +98,21 @@ def test_handlers_match_onnx_for_concrete_shapes():
 
     for model in models:
         assert output_shape(model) == onnx_output_shape(model)
+
+
+def test_reduce_sum_with_empty_axes():
+    input_shape = ["N", 3, "H"]
+    for attrs, expected in (
+        ({}, [1, 1, 1]),
+        ({"keepdims": 0}, []),
+        ({"noop_with_empty_axes": 1}, input_shape),
+    ):
+        graph = helper.make_graph(
+            [helper.make_node("ReduceSum", ["input", "axes"], ["output"], **attrs)],
+            "ReduceSum",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, input_shape)],
+            [helper.make_tensor_value_info("output", TensorProto.UNDEFINED, None)],
+            [numpy_helper.from_array(np.array([], dtype=np.int64), "axes")],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        assert output_shape(model) == expected

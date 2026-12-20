@@ -8,7 +8,7 @@ from onnx import helper
 
 from ...base import ShapeHandler
 from ...registry import register_shape_handler
-from ...utils import get_shape_from_sympy_shape, is_literal
+from ...utils import get_attribute, get_shape_from_sympy_shape, is_literal
 
 
 class ReshapeHandler(ShapeHandler):
@@ -41,8 +41,9 @@ class ReshapeHandler(ShapeHandler):
             new_sympy_shape = []
             deferred_dim_idx = -1
             non_deferred_size = 1
+            allowzero = get_attribute(node, "allowzero", 0)
             for i, d in enumerate(shape_value):
-                if type(d) == sympy.Symbol or d != 0:
+                if allowzero or type(d) == sympy.Symbol or d != 0:
                     new_sympy_shape.append(d)
                 else:
                     new_sympy_shape.append(input_sympy_shape[i])

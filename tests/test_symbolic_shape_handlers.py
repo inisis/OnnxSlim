@@ -116,3 +116,22 @@ def test_reduce_sum_with_empty_axes():
         )
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
         assert output_shape(model) == expected
+
+
+def test_reshape_allowzero_preserves_literal_zeros():
+    for attrs, target, expected in (
+        ({}, [0, 0], ["N", 0]),
+        ({"allowzero": 0}, [0, 0], ["N", 0]),
+        ({"allowzero": 1}, [0, 0], [0, 0]),
+        ({"allowzero": 1}, [0, 6], [0, 6]),
+    ):
+        graph = helper.make_graph(
+            [helper.make_node("Reshape", ["input", "shape"], ["output"], **attrs)],
+            "Reshape",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", 0, 3])],
+            [helper.make_tensor_value_info("output", TensorProto.UNDEFINED, None)],
+            [numpy_helper.from_array(np.array(target, dtype=np.int64), "shape")],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 14)])
+        assert onnx_output_shape(model) == expected
+        assert output_shape(model) == expected

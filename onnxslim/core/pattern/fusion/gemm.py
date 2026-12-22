@@ -262,7 +262,13 @@ class GemmMulPatternMatcher(PatternMatcher):
             ):
                 gemm_weight = gemm_weight_constant.values
                 mul_weight = mul_bias_variable.values
-                if mul_bias_variable.values.ndim == 1:
+                if mul_weight.ndim == 1:
+                    reshape_shape = reshape_node.outputs[0].shape
+                    # Folding a vector scales Gemm's output channels. After Reshape,
+                    # those channels must still be the trailing axis. A length-one
+                    # vector can scale any non-scalar layout without expanding it.
+                    if not reshape_shape or (mul_weight.size != 1 and reshape_shape[-1] != mul_weight.size):
+                        return match_case
                     gemm_weight_fused = gemm_weight * mul_weight[:, None]
                 else:
                     gemm_weight_fused = gemm_weight * mul_weight

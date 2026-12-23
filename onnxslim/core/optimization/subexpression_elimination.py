@@ -75,6 +75,14 @@ def sequences_equal(seq1, seq2):
 RANDOM_OPS = frozenset({"RandomNormalLike", "RandomUniformLike", "Bernoulli", "Multinomial"})
 
 
+def strip_trailing_empty(tensors):
+    """Return the tensors with empty slots set to None and trailing empty slots removed."""
+    slots = [None if tensor.is_empty() else tensor for tensor in tensors]
+    while slots and slots[-1] is None:
+        slots.pop()
+    return slots
+
+
 def can_be_replaced(node, other_node):
     """Check if two nodes can be replaced based on their operations, attributes, and inputs."""
     if node.op in RANDOM_OPS and "seed" not in node.attrs:
@@ -82,11 +90,14 @@ def can_be_replaced(node, other_node):
     attrs_match = (
         node.op == other_node.op and node.domain == other_node.domain and node.attrs == other_node.attrs
     )
-    node_input = [input for input in node.inputs if not input.is_empty()]
-    other_node_input = [input for input in other_node.inputs if not input.is_empty()]
-    inputs_match = sequences_equal(node_input, other_node_input)
+    # Optional inputs and outputs are positional, so only trailing empty ones can be ignored.
+    inputs_match = sequences_equal(strip_trailing_empty(node.inputs), strip_trailing_empty(other_node.inputs))
+    outputs_match = sequences_equal(
+        [tensor is not None for tensor in strip_trailing_empty(node.outputs)],
+        [tensor is not None for tensor in strip_trailing_empty(other_node.outputs)],
+    )
 
-    return attrs_match and inputs_match
+    return attrs_match and inputs_match and outputs_match
 
 
 def subexpression_elimination(graph):

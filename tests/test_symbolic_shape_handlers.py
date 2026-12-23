@@ -137,6 +137,38 @@ def test_reshape_allowzero_preserves_literal_zeros():
         assert output_shape(model) == expected
 
 
+def test_split_num_outputs_keeps_smaller_last_chunk():
+    import onnxruntime as ort
+
+    for axis_length, expected_sizes in [(5, [2, 2, 1]), (6, [2, 2, 2])]:
+        names = ["a", "b", "c"]
+        graph = helper.make_graph(
+            [helper.make_node("Split", ["input"], names, axis=-1, num_outputs=3)],
+            "split_with_num_outputs",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", axis_length])],
+            [helper.make_tensor_value_info(name, TensorProto.FLOAT, [None, None]) for name in names],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=10)
+        onnx.checker.check_model(model, full_check=True)
+        options = ort.SessionOptions()
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+        sess = ort.InferenceSession(model.SerializeToString(), options, providers=["CPUExecutionProvider"])
+        data = np.arange(2 * axis_length, dtype=np.float32).reshape(2, axis_length)
+        expected = sess.run(None, {"input": data})
+        assert [out.shape[1] for out in expected] == expected_sizes
+
+        inferred = shape_infer(model)
+        assert [value_info_shape(out) for out in inferred.graph.output] == [
+            ["N", size] for size in expected_sizes
+        ]
+        onnx.checker.check_model(inferred, full_check=True)
+        inferred_sess = ort.InferenceSession(
+            inferred.SerializeToString(), options, providers=["CPUExecutionProvider"]
+        )
+        for output, expected_output in zip(inferred_sess.run(None, {"input": data}), expected):
+            np.testing.assert_array_equal(output, expected_output)
+
+
 def test_pad_18_applies_pads_in_explicit_axis_order():
     import onnxruntime as ort
 

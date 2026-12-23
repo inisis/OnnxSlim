@@ -101,6 +101,52 @@ class TestGraphValidityRegressions(unittest.TestCase):
                     optimized = self.assert_slim_preserves(model, feeds)
                     self.assertEqual(len(optimized.graph.node), 2 if scale_shape == (2,) else 1)
 
+    def test_concat_reshape_keeps_zero_extent_semantics(self):
+        import onnxruntime as ort
+
+        # Compare the transformation itself, not ORT's independent rewrites.
+        options = ort.SessionOptions()
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+
+        def run_model(model, feeds):
+            session = ort.InferenceSession(
+                model.SerializeToString(), options, providers=["CPUExecutionProvider"]
+            )
+            return session.run(None, {value.name: feeds[value.name] for value in session.get_inputs()})[0]
+
+        cases = (
+            # A copied symbolic dimension can be zero at runtime.
+            ([2, "width"], (2, 0), [2, "width"], 0, False),
+            # A literal zero cannot coexist with a newly introduced -1.
+            ([0, 6], (0, 6), [2, 0], 1, False),
+            # Copying a statically positive dimension still permits fusion.
+            ([2, 3], (2, 3), [2, 3], 0, True),
+        )
+        for input_shape, concrete_shape, output_shape, allowzero, fused in cases:
+            with self.subTest(input_shape=input_shape, allowzero=allowzero):
+                model = make_model(
+                    "concat-reshape-zero",
+                    [
+                        helper.make_node("Concat", ["dimension", "zero"], ["shape"], axis=0),
+                        helper.make_node("Reshape", ["X", "shape"], ["Y"], allowzero=allowzero),
+                    ],
+                    [("X", input_shape)],
+                    [("Y", TensorProto.FLOAT, output_shape)],
+                    {"zero": np.array([0], dtype=np.int64)},
+                    opset=14,
+                )
+                model.graph.input.append(helper.make_tensor_value_info("dimension", TensorProto.INT64, [1]))
+                feeds = {
+                    "X": np.arange(np.prod(concrete_shape), dtype=np.float32).reshape(concrete_shape),
+                    "dimension": np.array([2], dtype=np.int64),
+                }
+                onnx.checker.check_model(model, full_check=True)
+                expected = run_model(model, feeds)
+                optimized = onnxslim.slim(model)
+                onnx.checker.check_model(optimized, full_check=True)
+                np.testing.assert_array_equal(run_model(optimized, feeds), expected)
+                self.assertEqual(any(node.op_type == "Concat" for node in optimized.graph.node), not fused)
+
     def test_consecutive_reshape_keeps_zero_copy_semantics(self):
         model = make_model(
             "reshape-zero-copy",

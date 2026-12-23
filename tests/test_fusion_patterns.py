@@ -930,6 +930,62 @@ class TestFusionPatterns(unittest.TestCase):
 
         os.unlink(f.name)
 
+    def test_gemm_reshape_mul_preserves_broadcasting_and_other_users(self):
+        import onnxruntime as ort
+
+        input_data = np.array([[1, 2], [3, 4]], dtype=np.float32)
+        weight = np.array([[1, 2], [3, 4], [5, 6]], dtype=np.float32)
+        bias = np.array([1, -2, 3], dtype=np.float32)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+
+        def run(model):
+            session = ort.InferenceSession(
+                model.SerializeToString(), options, providers=["CPUExecutionProvider"]
+            )
+            return session.run(None, {"input": input_data})
+
+        cases = (
+            ((2, 3, 1), [2, 3, 5], False, True),
+            ((1, 2, 3), [2, 3, 5], False, False),
+            ((2, 3, 1), 2, False, False),
+            ((1, 2, 3), [2, 3, 5], True, True),
+        )
+        for reshape, scale, shared, keep_mul in cases:
+            with self.subTest(reshape=reshape, scale=scale, shared=shared):
+                scale = np.asarray(scale, dtype=np.float32)
+                output_shape = np.broadcast_shapes(reshape, scale.shape)
+                outputs = [helper.make_tensor_value_info("output", TensorProto.FLOAT, output_shape)]
+                if shared:
+                    outputs.append(helper.make_tensor_value_info("gemm_out", TensorProto.FLOAT, [2, 3]))
+                graph = helper.make_graph(
+                    [
+                        helper.make_node("Gemm", ["input", "weight", "bias"], ["gemm_out"], transB=1),
+                        helper.make_node("Reshape", ["gemm_out", "shape"], ["reshape_out"]),
+                        helper.make_node("Mul", ["reshape_out", "scale"], ["output"]),
+                    ],
+                    "gemm-reshape-mul-broadcast",
+                    [helper.make_tensor_value_info("input", TensorProto.FLOAT, [2, 2])],
+                    outputs,
+                    initializer=[
+                        numpy_helper.from_array(weight, "weight"),
+                        numpy_helper.from_array(bias, "bias"),
+                        numpy_helper.from_array(np.asarray(reshape, dtype=np.int64), "shape"),
+                        numpy_helper.from_array(scale, "scale"),
+                    ],
+                )
+                model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=7)
+                expected = run(model)
+                optimized = onnxslim.slim(model)
+                onnx.checker.check_model(optimized)
+                actual = run(optimized)
+                self.assertEqual(len(actual), len(expected))
+                for result, reference in zip(actual, expected):
+                    self.assertEqual(result.shape, reference.shape)
+                    np.testing.assert_allclose(result, reference)
+                self.assertEqual(any(node.op_type == "Mul" for node in optimized.graph.node), keep_mul)
+
     def test_gemm_mul_uses_schema_default_attributes(self):
         input_tensor = helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3])
         output_tensor = helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 3])

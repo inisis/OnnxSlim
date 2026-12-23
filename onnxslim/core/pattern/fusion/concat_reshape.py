@@ -38,6 +38,19 @@ class ConcatReshapeMatcher(PatternMatcher):
         if var.shape is None or len(var.shape) != 1 or var.shape[0] != 1:
             return False
 
+        reshape_node = self.reshape_0
+        data_shape = reshape_node.inputs[0].shape
+        for axis, inp in enumerate(inputs):
+            if not isinstance(inp, gs.Constant) or int(inp.values.flatten()[0]) != 0:
+                continue
+            # Introducing -1 next to a literal zero is invalid. A zero that
+            # copies an input extent is safe only when that extent is positive.
+            if reshape_node.attrs.get("allowzero", 0) or data_shape is None or axis >= len(data_shape):
+                return False
+            dim = data_shape[axis]
+            if not isinstance(dim, (int, np.integer)) or dim <= 0:
+                return False
+
         return True
 
     def rewrite(self, opset=11):

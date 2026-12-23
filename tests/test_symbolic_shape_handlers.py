@@ -135,3 +135,69 @@ def test_reshape_allowzero_preserves_literal_zeros():
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 14)])
         assert onnx_output_shape(model) == expected
         assert output_shape(model) == expected
+
+
+def test_pad_18_applies_pads_in_explicit_axis_order():
+    import onnxruntime as ort
+
+    cases = (
+        ([-1, 0], [2, 1, 3, 0], [3, 3, 9], ((1, 0), (0, 0), (2, 3))),
+        (None, [1, 0, 2, 0, 0, 3], [3, 3, 9], ((1, 0), (0, 0), (2, 3))),
+    )
+    for axes, pads, expected_shape, numpy_pads in cases:
+        inputs = ["input", "pads"]
+        initializers = [numpy_helper.from_array(np.array(pads, dtype=np.int64), name="pads")]
+        if axes is not None:
+            inputs.extend(["", "axes"])
+            initializers.append(numpy_helper.from_array(np.array(axes, dtype=np.int64), name="axes"))
+        graph = helper.make_graph(
+            [helper.make_node("Pad", inputs, ["output"])],
+            "pad_axes",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, [2, 3, 4])],
+            [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+            initializer=initializers,
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8)
+        inferred = shape_infer(model)
+        assert value_info_shape(inferred.graph.output[0]) == expected_shape
+        onnx.checker.check_model(inferred, full_check=True)
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+        opts.intra_op_num_threads = 1
+        sess = ort.InferenceSession(inferred.SerializeToString(), opts, providers=["CPUExecutionProvider"])
+        data = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+        np.testing.assert_array_equal(sess.run(None, {"input": data})[0], np.pad(data, numpy_pads))
+
+
+def test_pad_18_preserves_symbolic_size_on_selected_axis():
+    graph = helper.make_graph(
+        [helper.make_node("Pad", ["input", "pads", "", "axes"], ["output"])],
+        "pad_symbolic_axis",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", 3, "W"])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+        initializer=[
+            numpy_helper.from_array(np.array([2, 3], dtype=np.int64), name="pads"),
+            numpy_helper.from_array(np.array([-1], dtype=np.int64), name="axes"),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8)
+
+    assert output_shape(model) == ["N", 3, "W + 5"]
+
+
+def test_pad_18_keeps_unaffected_axes_with_dynamic_pads():
+    graph = helper.make_graph(
+        [helper.make_node("Pad", ["input", "pads", "", "axes"], ["output"])],
+        "pad_dynamic_pads",
+        [
+            helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", 3, "W"]),
+            helper.make_tensor_value_info("pads", TensorProto.INT64, [2]),
+        ],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+        initializer=[numpy_helper.from_array(np.array([-1], dtype=np.int64), name="axes")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8)
+
+    shape = output_shape(model)
+    assert shape[:2] == ["N", 3]
+    assert isinstance(shape[2], str) and shape[2] != "W"

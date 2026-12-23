@@ -2,6 +2,7 @@ import copy
 
 import numpy as np
 import onnx
+import pytest
 from onnx import helper, numpy_helper, TensorProto
 from onnxslim.core import shape_infer
 
@@ -167,3 +168,25 @@ def test_split_num_outputs_keeps_smaller_last_chunk():
         )
         for output, expected_output in zip(inferred_sess.run(None, {"input": data}), expected):
             np.testing.assert_array_equal(output, expected_output)
+
+
+@pytest.mark.parametrize("ceil_mode", [0, 1])
+def test_lp_pool_preserves_symbolic_spatial_formula(ceil_mode):
+    model = unary_model(
+        "LpPool", ["N", 3, "H", "W"], kernel_shape=[2, 2], strides=[2, 2], ceil_mode=ceil_mode
+    )
+    height, width = ("ceiling(H/2)", "ceiling(W/2)") if ceil_mode else ("(H//2)", "(W//2)")
+
+    shape = output_shape(model)
+
+    assert shape[:2] == ["N", 3]
+    assert shape[2:] == [height, width]
+
+
+def test_lp_pool_matches_onnx_for_concrete_shapes():
+    model = unary_model(
+        "LpPool", [1, 3, 9, 11], kernel_shape=[3, 3], strides=[2, 2], pads=[1, 1, 1, 1]
+    )
+
+    assert output_shape(model) == onnx_output_shape(model)
+

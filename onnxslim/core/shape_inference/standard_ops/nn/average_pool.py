@@ -11,7 +11,7 @@ from ...utils import get_shape_from_sympy_shape
 
 
 class PoolHandler(ShapeHandler):
-    """Handler for pooling operators (AveragePool, MaxPool)."""
+    """Handler for pooling operators (AveragePool, LpPool, MaxPool)."""
 
     def __init__(self, op_type_name):
         super().__init__()
@@ -38,3 +38,4 @@ class PoolHandler(ShapeHandler):
 
 
 register_shape_handler(PoolHandler("AveragePool"))
+register_shape_handler(PoolHandler("LpPool"))

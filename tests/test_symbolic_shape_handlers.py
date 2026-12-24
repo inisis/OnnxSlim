@@ -3,6 +3,7 @@ import copy
 import numpy as np
 import onnx
 import pytest
+import sympy
 from onnx import helper, numpy_helper, TensorProto
 from onnxslim.core import shape_infer
 
@@ -190,3 +191,35 @@ def test_lp_pool_matches_onnx_for_concrete_shapes():
 
     assert output_shape(model) == onnx_output_shape(model)
 
+
+@pytest.mark.parametrize(
+    "op_type, attrs, width, expected",
+    [
+        ("LpPool", {"kernel_shape": [3], "strides": [2], "auto_pad": "SAME_UPPER"}, 9, 5),
+        ("LpPool", {"kernel_shape": [3], "strides": [2], "auto_pad": "SAME_LOWER"}, 9, 5),
+        ("MaxPool", {"kernel_shape": [3], "strides": [2], "auto_pad": "SAME_UPPER"}, 9, 5),
+        ("AveragePool", {"kernel_shape": [3], "strides": [2], "auto_pad": "SAME_LOWER"}, 9, 5),
+        ("LpPool", {"kernel_shape": [2], "strides": [2], "pads": [0, 1], "ceil_mode": 1}, 8, 4),
+        ("MaxPool", {"kernel_shape": [2], "strides": [2], "pads": [0, 1], "ceil_mode": 1}, 8, 4),
+        ("AveragePool", {"kernel_shape": [2], "strides": [2], "pads": [0, 1], "ceil_mode": 1}, 8, 4),
+        ("MaxPool", {"kernel_shape": [2], "strides": [2], "dilations": [2], "auto_pad": "SAME_UPPER"}, 9, 4),
+        (
+            "MaxPool",
+            {"kernel_shape": [3], "strides": [4], "dilations": [3], "auto_pad": "SAME_UPPER", "ceil_mode": 1},
+            12,
+            2,
+        ),
+        ("MaxPool", {"kernel_shape": [2], "strides": [2], "dilations": [2], "auto_pad": "SAME_UPPER"}, 2, 1),
+    ],
+)
+def test_symbolic_pool_shape_matches_onnxruntime(op_type, attrs, width, expected):
+    ort = pytest.importorskip("onnxruntime")
+    model = unary_model(op_type, ["N", 3, "W"], **attrs)
+    model.graph.output[0].type.tensor_type.elem_type = TensorProto.FLOAT
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    real = session.run(None, {"input": np.zeros((1, 3, width), np.float32)})[0].shape[2]
+
+    dim = sympy.sympify(output_shape(model)[2], locals={"W": sympy.Symbol("W")})
+
+    assert real == expected
+    assert dim.subs("W", width) == expected

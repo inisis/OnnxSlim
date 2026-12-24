@@ -28,6 +28,23 @@ from onnxslim.third_party.onnx_graphsurgeon.ir.tensor import Constant, Tensor, V
 from onnxslim.third_party.onnx_graphsurgeon.logger import G_LOGGER, LogMode
 from onnxslim.third_party.onnx_graphsurgeon.util import misc
 
+SAMPLING_OPS = frozenset(
+    {
+        "Bernoulli",
+        "Multinomial",
+        "RandomNormal",
+        "RandomNormalLike",
+        "RandomUniform",
+        "RandomUniformLike",
+    }
+)
+NO_FOLD_OPS = SAMPLING_OPS | {
+    "QuantizeLinear",
+    "DequantizeLinear",
+    "DynamicQuantizeLinear",
+    "SequenceEmpty",
+}
+
 
 class NodeIDAdder:
     def __init__(self, graph):
@@ -811,25 +828,7 @@ class Graph:
 
             def is_foldable(node):
                 """Determines if a given node operation is foldable based on its type."""
-                SAMPLING_OPS = {
-                    "Bernoulli",
-                    "Multinomial",
-                    "RandomNormal",
-                    "RandomNormalLike",
-                    "RandomUniform",
-                    "RandomUniformLike",
-                }
-                NO_FOLD_OPS = {
-                    "QuantizeLinear",
-                    "DequantizeLinear",
-                    "DynamicQuantizeLinear",
-                    "SequenceEmpty",
-                } | SAMPLING_OPS
                 if node.op in NO_FOLD_OPS:
-                    return False
-
-                # A control flow node is folded as a whole, including the sampling ops in its body.
-                if any(n.op in SAMPLING_OPS for g in node.subgraphs(recursive=True) for n in g.nodes):
                     return False
 
                 def all_tensors_const(tensors):
@@ -837,6 +836,10 @@ class Graph:
                     return all(t.name in graph_constants for t in tensors if not t.is_empty())
 
                 if not all_tensors_const(node.inputs):
+                    return False
+
+                # A control flow node is folded as a whole, including the sampling ops in its body.
+                if any(n.op in SAMPLING_OPS for g in node.subgraphs(recursive=True) for n in g.nodes):
                     return False
 
                 all_subgraph_foreign_tensors_const = True

@@ -5,6 +5,7 @@ import numpy as np
 import onnx
 import onnx.helper as helper
 import onnx.numpy_helper as numpy_helper
+import onnxruntime as ort
 import pytest
 import torch
 import torch.nn as nn
@@ -371,6 +372,66 @@ class TestCoreFunctions:
         fp32_model = convert_data_format(fp16_model, "fp32")
 
         assert fp32_model is not None
+
+    def test_convert_data_format_fp32_keeps_cast_to_int(self):
+        """A Cast to an integer type truncates and must survive the fp32 conversion."""
+        graph = helper.make_graph(
+            [
+                helper.make_node("Cast", ["x"], ["i"], to=TensorProto.INT32),
+                helper.make_node("Cast", ["i"], ["y"], to=TensorProto.FLOAT),
+            ],
+            "cast-int",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [3])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        model.ir_version = 7
+
+        slimmed = slim(model, dtype="fp32")
+
+        session = ort.InferenceSession(slimmed.SerializeToString(), providers=["CPUExecutionProvider"])
+        output = session.run(None, {"x": np.array([0.5, -1.7, 2.9], dtype=np.float32)})[0]
+        np.testing.assert_array_equal(output, [0, -1, 2])
+
+    def test_convert_data_format_fp32_keeps_gather_indices(self):
+        """The indices of a Gather stay integers."""
+        table = np.arange(6, dtype=np.float32).reshape(3, 2)
+        graph = helper.make_graph(
+            [
+                helper.make_node("Cast", ["x"], ["idx"], to=TensorProto.INT64),
+                helper.make_node("Gather", ["table", "idx"], ["y"]),
+            ],
+            "cast-gather",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [2])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [2, 2])],
+            [numpy_helper.from_array(table, "table")],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        model.ir_version = 7
+
+        slimmed = slim(model, dtype="fp32")
+
+        session = ort.InferenceSession(slimmed.SerializeToString(), providers=["CPUExecutionProvider"])
+        output = session.run(None, {"x": np.array([2.0, 0.0], dtype=np.float32)})[0]
+        np.testing.assert_array_equal(output, table[[2, 0]])
+
+    def test_convert_data_format_fp32_removes_float_casts(self):
+        graph = helper.make_graph(
+            [
+                helper.make_node("Cast", ["x"], ["half"], to=TensorProto.FLOAT16),
+                helper.make_node("Cast", ["half"], ["full"], to=TensorProto.FLOAT),
+                helper.make_node("Relu", ["full"], ["y"]),
+            ],
+            "cast-float",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [3])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        model.ir_version = 7
+
+        converted = convert_data_format(model, "fp32")
+
+        assert [node.op_type for node in converted.graph.node] == ["Relu"]
 
 
 class TestSaveFunction:

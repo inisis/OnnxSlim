@@ -28,6 +28,28 @@ from onnxslim.third_party.onnx_graphsurgeon.ir.tensor import Constant, Tensor, V
 from onnxslim.third_party.onnx_graphsurgeon.logger import G_LOGGER, LogMode
 from onnxslim.third_party.onnx_graphsurgeon.util import misc
 
+SAMPLING_OPS = frozenset(
+    {
+        "Bernoulli",
+        "Multinomial",
+        "RandomNormal",
+        "RandomNormalLike",
+        "RandomUniform",
+        "RandomUniformLike",
+    }
+)
+NO_FOLD_OPS = SAMPLING_OPS | {
+    "QuantizeLinear",
+    "DequantizeLinear",
+    "DynamicQuantizeLinear",
+    "SequenceEmpty",
+}
+
+
+def has_sampling_op(graph):
+    """Return True if the graph or any nested subgraph contains a sampling op."""
+    return any(node.op in SAMPLING_OPS or any(map(has_sampling_op, node.subgraphs())) for node in graph.nodes)
+
 
 class NodeIDAdder:
     def __init__(self, graph):
@@ -811,12 +833,6 @@ class Graph:
 
             def is_foldable(node):
                 """Determines if a given node operation is foldable based on its type."""
-                NO_FOLD_OPS = {
-                    "QuantizeLinear",
-                    "DequantizeLinear",
-                    "DynamicQuantizeLinear",
-                    "SequenceEmpty",
-                }
                 if node.op in NO_FOLD_OPS:
                     return False
 
@@ -829,6 +845,9 @@ class Graph:
 
                 all_subgraph_foreign_tensors_const = True
                 for subgraph in node.subgraphs():
+                    # A control flow node is folded as a whole, including the sampling ops in its body.
+                    if has_sampling_op(subgraph):
+                        return False
                     foreign_tensors = subgraph._foreign_tensors().values()
                     all_subgraph_foreign_tensors_const &= all_tensors_const(foreign_tensors)
 

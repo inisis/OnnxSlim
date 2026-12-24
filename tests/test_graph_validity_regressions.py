@@ -3,6 +3,7 @@ import unittest
 
 import numpy as np
 import onnx
+import onnxruntime as ort
 import sympy
 from onnx import TensorProto, helper, numpy_helper
 from utils import run_onnx
@@ -303,6 +304,97 @@ class TestGraphValidityRegressions(unittest.TestCase):
         optimized = self.assert_slim_preserves(model, {"X": np.arange(6, dtype=np.float32).reshape(2, 3)})
         produced = {name for node in optimized.graph.node for name in node.output}
         self.assertTrue({"A", "D"}.issubset(produced))
+
+    def test_constant_folding_keeps_random_nodes(self):
+        probs = np.full((1, 8), 0.5, dtype=np.float32)
+        cases = [
+            ("RandomNormal", [], {"shape": [1, 8]}, TensorProto.FLOAT, [1, 8]),
+            ("RandomUniform", [], {"shape": [1, 8]}, TensorProto.FLOAT, [1, 8]),
+            ("RandomNormalLike", ["P"], {}, TensorProto.FLOAT, [1, 8]),
+            ("RandomUniformLike", ["P"], {}, TensorProto.FLOAT, [1, 8]),
+            ("Bernoulli", ["P"], {}, TensorProto.FLOAT, [1, 8]),
+            ("Multinomial", ["P"], {"sample_size": 4}, TensorProto.INT32, [1, 4]),
+        ]
+        for op, inputs, attrs, dtype, shape in cases:
+            with self.subTest(op=op):
+                model = make_model(
+                    "random-fold",
+                    [helper.make_node(op, inputs, ["R"], **attrs), helper.make_node("Neg", ["R"], ["Y"])],
+                    [],
+                    [("Y", dtype, shape)],
+                    {"P": probs} if inputs else {},
+                    opset=15,
+                )
+                optimized = onnxslim.slim(model)
+                self.assertIn(op, [node.op_type for node in optimized.graph.node])
+
+    def test_constant_folding_keeps_random_noise_per_run(self):
+        shape = [1, 8]
+        model = make_model(
+            "random-noise",
+            [
+                helper.make_node("RandomNormal", [], ["noise"], shape=shape),
+                helper.make_node("Add", ["X", "noise"], ["Y"]),
+            ],
+            [("X", shape)],
+            [("Y", TensorProto.FLOAT, shape)],
+            {},
+        )
+        optimized = onnxslim.slim(model)
+        session = ort.InferenceSession(optimized.SerializeToString(), providers=["CPUExecutionProvider"])
+        feeds = {"X": np.zeros(shape, dtype=np.float32)}
+        self.assertFalse(np.array_equal(session.run(None, feeds)[0], session.run(None, feeds)[0]))
+
+    def test_constant_folding_keeps_loop_with_random_body(self):
+        body = helper.make_graph(
+            [
+                helper.make_node("Identity", ["cond_in"], ["cond_out"]),
+                helper.make_node("RandomNormal", [], ["noise"], shape=[1]),
+                helper.make_node("Add", ["state_in", "noise"], ["state_out"]),
+            ],
+            "body",
+            [
+                helper.make_tensor_value_info("i", TensorProto.INT64, []),
+                helper.make_tensor_value_info("cond_in", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("state_in", TensorProto.FLOAT, [1]),
+            ],
+            [
+                helper.make_tensor_value_info("cond_out", TensorProto.BOOL, []),
+                helper.make_tensor_value_info("state_out", TensorProto.FLOAT, [1]),
+            ],
+        )
+        model = make_model(
+            "random-loop",
+            [
+                helper.make_node("Loop", ["count", "cond", "init"], ["L"], body=body),
+                helper.make_node("Neg", ["L"], ["Y"]),
+            ],
+            [],
+            [("Y", TensorProto.FLOAT, [1])],
+            {"count": np.array(3, dtype=np.int64), "cond": np.array(True), "init": np.zeros(1, dtype=np.float32)},
+        )
+        optimized = onnxslim.slim(model)
+        self.assertIn("Loop", [node.op_type for node in optimized.graph.node])
+
+    def test_constant_folding_keeps_if_with_nested_random_branch(self):
+        output = [helper.make_tensor_value_info("R", TensorProto.FLOAT, [1])]
+        noise = helper.make_node("RandomNormal", [], ["R"], shape=[1])
+        inner = helper.make_graph([noise], "inner", [], output)
+        nested = helper.make_node("If", ["cond"], ["R"], then_branch=inner, else_branch=inner)
+        outer = helper.make_graph([nested], "outer", [], output)
+        model = make_model(
+            "random-nested-if",
+            [
+                helper.make_node("If", ["cond"], ["I"], then_branch=outer, else_branch=outer),
+                helper.make_node("Neg", ["I"], ["Y"]),
+            ],
+            [],
+            [("Y", TensorProto.FLOAT, [1])],
+            {"cond": np.array(True)},
+        )
+        optimized = onnxslim.slim(model)
+        # Other passes inline an If with a constant condition. The sampling node must survive.
+        self.assertIn("RandomNormal", [node.op_type for node in optimized.graph.node])
 
     def test_subexpression_elimination_keeps_independent_random_draws(self):
         # Two RandomNormalLike nodes on the same input are two independent samples.

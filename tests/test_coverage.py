@@ -706,6 +706,27 @@ class TestDumpModelInfo:
             finally:
                 os.chdir(old_cwd)
 
+    def test_dump_model_info_multiple_outputs(self, tmp_path, monkeypatch):
+        """A node with two outputs gets one CSV row per output."""
+        graph = helper.make_graph(
+            [
+                helper.make_node("Split", ["x", "sizes"], ["a", "b"], name="split"),
+                helper.make_node("Add", ["a", "b"], ["y"], name="add"),
+            ],
+            "split-add",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [4])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+            [numpy_helper.from_array(np.array([1, 3], dtype=np.int64), "sizes")],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        onnx.save(onnx.shape_inference.infer_shapes(model), str(tmp_path / "split.onnx"))
+        monkeypatch.chdir(tmp_path)
+
+        slim(["split.onnx"], inspect=True, dump_to_disk=True)
+
+        rows = (tmp_path / "split.onnx_model_info.csv").read_text().splitlines()
+        assert rows[1:] == ['split,Split,float32,"(1,)"', ',,float32,"(3,)"']
+
 
 class TestUpdateOutputsDims:
     """Tests for update_outputs_dims function."""

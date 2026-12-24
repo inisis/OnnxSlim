@@ -194,7 +194,8 @@ def convert_data_format(model: onnx.ModelProto, dtype: str) -> onnx.ModelProto:
         for node in graph.nodes:
             if node.op == "Cast":
                 inp_dtype = next(input.dtype for input in node.inputs)
-                if inp_dtype in [np.float16, np.float32]:
+                to_float = node.attrs["to"] in (onnx.TensorProto.FLOAT, onnx.TensorProto.FLOAT16)
+                if inp_dtype in [np.float16, np.float32] and to_float:
                     node.erase()
                 else:
                     outp_dtype = next(output.dtype for output in node.outputs)

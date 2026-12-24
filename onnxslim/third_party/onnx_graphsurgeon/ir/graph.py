@@ -46,6 +46,11 @@ NO_FOLD_OPS = SAMPLING_OPS | {
 }
 
 
+def has_sampling_op(graph):
+    """Return True if the graph or any nested subgraph contains a sampling op."""
+    return any(node.op in SAMPLING_OPS or any(map(has_sampling_op, node.subgraphs())) for node in graph.nodes)
+
+
 class NodeIDAdder:
     def __init__(self, graph):
         """Initializes NodeIDAdder with a specified graph."""
@@ -838,12 +843,11 @@ class Graph:
                 if not all_tensors_const(node.inputs):
                     return False
 
-                # A control flow node is folded as a whole, including the sampling ops in its body.
-                if any(n.op in SAMPLING_OPS for g in node.subgraphs(recursive=True) for n in g.nodes):
-                    return False
-
                 all_subgraph_foreign_tensors_const = True
                 for subgraph in node.subgraphs():
+                    # A control flow node is folded as a whole, including the sampling ops in its body.
+                    if has_sampling_op(subgraph):
+                        return False
                     foreign_tensors = subgraph._foreign_tensors().values()
                     all_subgraph_foreign_tensors_const &= all_tensors_const(foreign_tensors)
 

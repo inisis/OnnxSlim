@@ -376,6 +376,26 @@ class TestGraphValidityRegressions(unittest.TestCase):
         optimized = onnxslim.slim(model)
         self.assertIn("Loop", [node.op_type for node in optimized.graph.node])
 
+    def test_constant_folding_keeps_if_with_nested_random_branch(self):
+        output = [helper.make_tensor_value_info("R", TensorProto.FLOAT, [1])]
+        noise = helper.make_node("RandomNormal", [], ["R"], shape=[1])
+        inner = helper.make_graph([noise], "inner", [], output)
+        nested = helper.make_node("If", ["cond"], ["R"], then_branch=inner, else_branch=inner)
+        outer = helper.make_graph([nested], "outer", [], output)
+        model = make_model(
+            "random-nested-if",
+            [
+                helper.make_node("If", ["cond"], ["I"], then_branch=outer, else_branch=outer),
+                helper.make_node("Neg", ["I"], ["Y"]),
+            ],
+            [],
+            [("Y", TensorProto.FLOAT, [1])],
+            {"cond": np.array(True)},
+        )
+        optimized = onnxslim.slim(model)
+        # Other passes inline an If with a constant condition. The sampling node must survive.
+        self.assertIn("RandomNormal", [node.op_type for node in optimized.graph.node])
+
     def test_subexpression_elimination_keeps_independent_random_draws(self):
         # Two RandomNormalLike nodes on the same input are two independent samples.
         shape = [1, 8]

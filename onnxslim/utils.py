@@ -170,7 +170,7 @@ def gen_onnxruntime_input_data(
         if "data" in info:
             input_data_dict[name] = info["data"]
         else:
-            shapes = [shape if (shape != -1 and not isinstance(shape, str)) else 1 for shape in info["shape"]]
+            shapes = [shape if (isinstance(shape, int) and shape != -1) else 1 for shape in info["shape"]]
             shapes = shapes or [1]
             dtype = info["dtype"]
             if dtype in [np.int32, np.int64]:

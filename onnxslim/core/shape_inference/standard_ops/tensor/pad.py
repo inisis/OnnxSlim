@@ -7,7 +7,7 @@ from onnx import helper
 
 from ...base import ShapeHandler
 from ...registry import register_shape_handler
-from ...utils import get_attribute, get_opset, get_shape_from_sympy_shape, handle_negative_axis
+from ...utils import get_attribute, get_opset, get_shape_from_sympy_shape, handle_negative_axis, is_literal
 
 
 class PadHandler(ShapeHandler):
@@ -30,7 +30,10 @@ class PadHandler(ShapeHandler):
         axes = range(rank)
         if opset >= 18 and len(node.input) > 3 and node.input[3]:
             values = ctx.try_get_value(node, 3)
-            axes = None if values is None else [handle_negative_axis(int(axis), rank) for axis in values]
+            if values is None or not all(is_literal(axis) for axis in values):
+                axes = None
+            else:
+                axes = [handle_negative_axis(int(axis), rank) for axis in values]
 
         if axes is None:
             new_sympy_shape = ctx.new_symbolic_shape(rank, node)

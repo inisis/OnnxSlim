@@ -191,28 +191,29 @@ def convert_data_format(model: onnx.ModelProto, dtype: str) -> onnx.ModelProto:
     elif dtype == "fp32":
         graph = gs.import_onnx(model).toposort()
 
-        for node in graph.nodes:
-            if node.op == "Cast":
-                inp_dtype = next(input.dtype for input in node.inputs)
-                to_float = node.attrs["to"] in (onnx.TensorProto.FLOAT, onnx.TensorProto.FLOAT16)
-                if inp_dtype in [np.float16, np.float32] and to_float:
-                    node.erase()
-                else:
-                    outp_dtype = next(output.dtype for output in node.outputs)
-                    if outp_dtype == np.float16:
+        # If, Loop and Scan bodies hold their own nodes and tensors.
+        for current in [graph, *graph.subgraphs(recursive=True)]:
+            for node in current.nodes:
+                if node.op == "Cast":
+                    inp_dtype = next(input.dtype for input in node.inputs)
+                    to_float = node.attrs["to"] in (onnx.TensorProto.FLOAT, onnx.TensorProto.FLOAT16)
+                    if current is graph and inp_dtype in [np.float16, np.float32] and to_float:
+                        node.erase()
+                    # A subgraph tensor may have no dtype, so read the target of the Cast.
+                    elif node.attrs["to"] == onnx.TensorProto.FLOAT16:
                         node.attrs["to"] = dtype_to_onnx(np.float32)
                         node.outputs[0].dtype = np.float32
-            elif node.op == "ConstantOfShape":
-                if hasattr(node, "attrs") and "value" in node.attrs:
-                    if node.attrs["value"].dtype == np.float16:
-                        node.attrs["value"].values = node.attrs["value"].values.astype(np.float32)
-                        node.outputs[0].dtype = np.float32
+                elif node.op in ("Constant", "ConstantOfShape"):
+                    if hasattr(node, "attrs") and "value" in node.attrs:
+                        if node.attrs["value"].dtype == np.float16:
+                            node.attrs["value"].values = node.attrs["value"].values.astype(np.float32)
+                            node.outputs[0].dtype = np.float32
 
-        for tensor in graph.tensors().values():
-            if isinstance(tensor, gs.Variable) and tensor.dtype == np.float16:
-                tensor.dtype = np.float32
-            elif isinstance(tensor, gs.Constant) and tensor.dtype == np.float16:
-                tensor.values = tensor.values.astype(np.float32)
+            for tensor in current.tensors().values():
+                if isinstance(tensor, gs.Variable) and tensor.dtype == np.float16:
+                    tensor.dtype = np.float32
+                elif isinstance(tensor, gs.Constant) and tensor.dtype == np.float16:
+                    tensor.values = tensor.values.astype(np.float32)
 
         graph.cleanup(remove_unused_graph_inputs=True).toposort()
         model = gs.export_onnx(graph)

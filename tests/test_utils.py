@@ -309,6 +309,12 @@ class TestUtils(unittest.TestCase):
         result = check_result(output5, output6)
         self.assertFalse(result)
 
+    def test_check_result_shape_mismatch(self):
+        """Outputs with different shapes differ, whether or not NumPy can broadcast them."""
+        for raw_shape, slimmed_shape in [((4,), (3, 4)), ((2, 3), (3, 2))]:
+            with self.subTest(raw=raw_shape, slimmed=slimmed_shape):
+                self.assertFalse(check_result({"output": np.ones(raw_shape)}, {"output": np.ones(slimmed_shape)}))
+
     @pytest.mark.skipif(not is_onnxruntime_available(), reason="ONNX Runtime not available")
     def test_check_onnx(self):
         """Test check_onnx function."""

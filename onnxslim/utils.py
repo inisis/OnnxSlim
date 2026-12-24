@@ -574,7 +574,7 @@ def check_result(raw_onnx_output, slimmed_onnx_output):
         return False
     else:
         for key in raw_onnx_output.keys():
-            if not np.allclose(
+            if np.shape(raw_onnx_output[key]) != np.shape(slimmed_onnx_output[key]) or not np.allclose(
                 raw_onnx_output[key],
                 slimmed_onnx_output[key],
                 rtol=1e-03,

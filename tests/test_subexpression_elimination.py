@@ -162,6 +162,25 @@ class TestSubexpressionElimination:
 
         assert can_be_replaced(explicit, implicit)
 
+    def test_explicit_and_implicit_trailing_omissions_are_merged(self):
+        """Clip(X, zero, "") and Clip(X, zero) are the same operation."""
+        model = make_model(
+            [
+                helper.make_node("Clip", ["X", "zero", ""], ["A"]),
+                helper.make_node("Clip", ["X", "zero"], ["B"]),
+                helper.make_node("Add", ["A", "B"], ["Y"]),
+            ],
+            [("Y", TensorProto.FLOAT, [4])],
+            [numpy_helper.from_array(np.array(0.0, dtype=np.float32), "zero")],
+        )
+        feeds = {"X": np.array([-5, -1, 3, 10], dtype=np.float32)}
+        expected = run_model(model, feeds)
+
+        optimized = onnxslim.slim(model)
+
+        assert [node.op_type for node in optimized.graph.node].count("Clip") == 1
+        np.testing.assert_allclose(run_model(optimized, feeds)[0], expected[0])
+
     def test_nodes_with_different_used_outputs_are_kept(self):
         """A MaxPool without indices cannot replace a MaxPool with indices."""
         model = make_model(

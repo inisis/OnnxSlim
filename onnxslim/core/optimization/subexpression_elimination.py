@@ -18,7 +18,7 @@ def find_and_remove_replaceable_nodes(nodes, graph_output_ids=None):
 
     def get_node_key(node):
         input_names = []
-        for input_node in node.inputs:
+        for input_node in strip_trailing_empty(node.inputs):
             if isinstance(input_node, Variable):
                 input_names.append(input_node.name)
         return "_".join(input_names) if input_names else None

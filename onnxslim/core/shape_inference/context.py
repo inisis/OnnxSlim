@@ -375,9 +375,11 @@ class InferenceContext:
                 # ONNX Runtime pads pooling operators for the undilated kernel, so dilation shrinks the output
                 if node.op_type.endswith("Pool"):
                     extra = (kernel_shape[i] - 1) * (dilations[i] - 1)
-                    output_size -= extra // strides[i] if ceil_mode else -(-extra // strides[i])
-                    if extra:  # inputs smaller than the dilated kernel still yield one window
-                        output_size = sympy.Max(output_size, 1)
+                    fewer = extra // strides[i]
+                    if ceil_mode or extra % strides[i] == 0:
+                        output_size -= fewer
+                    else:  # it divides truncating toward zero, which matters for inputs smaller than the dilated kernel
+                        output_size = sympy.Max(output_size - fewer - 1, sympy.Min(1, output_size - fewer))
                 sympy_shape[axis] = output_size
                 continue
             pad_begin, pad_end = pads[i], pads[i + rank]

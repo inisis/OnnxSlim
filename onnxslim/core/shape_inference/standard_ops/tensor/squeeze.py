@@ -9,7 +9,7 @@ from onnx import helper
 
 from ...base import ShapeHandler
 from ...registry import register_shape_handler
-from ...utils import get_attribute, get_opset, handle_negative_axis
+from ...utils import get_attribute, get_opset, get_shape_from_sympy_shape, handle_negative_axis
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,22 @@ class SqueezeHandler(ShapeHandler):
         else:
             axes = ctx.try_get_value(node, 1)
             assert get_attribute(node, "axes") is None
+
+        if axes is None and op_set >= 13 and len(node.input) > 1 and node.input[1]:
+            # A provided runtime axes tensor is not the same as omitted axes.
+            axes_shape = ctx.try_get_shape(node, 1)
+            if axes_shape and len(axes_shape) == 1 and type(axes_shape[0]) is int:
+                num_axes = axes_shape[0]
+                if 0 < num_axes <= len(input_shape):
+                    output_shape = get_shape_from_sympy_shape(ctx.new_symbolic_shape(len(input_shape) - num_axes, node))
+                    vi = ctx.known_vi_[node.output[0]]
+                    vi.CopyFrom(
+                        helper.make_tensor_value_info(
+                            node.output[0], ctx.known_vi_[node.input[0]].type.tensor_type.elem_type, output_shape
+                        )
+                    )
+            # If the output rank cannot be determined, retain native ONNX inference.
+            return
 
         if axes is None:
             output_shape = [s for s in input_shape if s != 1]

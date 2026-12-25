@@ -639,6 +639,24 @@ class TestSlimFunction:
 
         assert slimmed is not None
 
+    def test_slim_keeps_sequence_output_type(self):
+        """A sequence output stays a sequence after several optimization passes."""
+        graph = helper.make_graph(
+            [helper.make_node("SplitToSequence", ["x"], ["y"])],
+            "sequence-output",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [3])],
+            [helper.make_tensor_sequence_value_info("y", TensorProto.FLOAT, None)],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        model.ir_version = 7
+
+        slimmed = slim(model)
+
+        assert slimmed.graph.output[0].type.HasField("sequence_type")
+        session = ort.InferenceSession(slimmed.SerializeToString(), providers=["CPUExecutionProvider"])
+        x = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+        np.testing.assert_array_equal(session.run(None, {"x": x})[0], [[1.0], [2.0], [3.0]])
+
     def test_slim_inspect_mode(self):
         """Test slim in inspect mode."""
         model = TestModelCreation.create_simple_conv_model()

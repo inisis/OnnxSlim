@@ -134,6 +134,23 @@ class TestUtils(unittest.TestCase):
         self.assertEqual(input_data["input2"].dtype, np.float32)
 
     @pytest.mark.skipif(not is_onnxruntime_available(), reason="ONNX Runtime not available")
+    def test_model_check_unnamed_dimension(self):
+        """The model check gives size 1 to a dimension without dim_value and dim_param."""
+        import onnxslim
+
+        graph = helper.make_graph(
+            [helper.make_node("Relu", ["x"], ["y"])],
+            "unnamed-dim",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [None, 3])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None, 3])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=7)
+
+        self.assertEqual(gen_onnxruntime_input_data(model)["x"].shape, (1, 3))
+        # slim returns None when the outputs of the two models differ.
+        self.assertIsNotNone(onnxslim.slim(model, model_check=True))
+
+    @pytest.mark.skipif(not is_onnxruntime_available(), reason="ONNX Runtime not available")
     def test_onnxruntime_inference(self):
         """Test onnxruntime_inference function."""
         input_data = gen_onnxruntime_input_data(self.model)

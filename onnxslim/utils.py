@@ -346,12 +346,12 @@ def dump_model_info_to_disk(model_info: dict):
                 writer.writerow(row_data_first)
 
                 # Write subsequent rows with empty strings for NodeName and OpType
-                for output_dtype, output_shape in output_info_list[1:]:
+                for output_info in output_info_list[1:]:
                     row_data_empty = {
                         "NodeName": "",
                         "OpType": "",
-                        "OutputDtype": output_dtype,
-                        "OutputShape": output_shape,
+                        "OutputDtype": output_info.dtype,
+                        "OutputShape": output_info.shape,
                     }
                     writer.writerow(row_data_empty)
     print(f"Model info written to {csv_file_path}")

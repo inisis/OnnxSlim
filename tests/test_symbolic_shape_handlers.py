@@ -118,6 +118,32 @@ def test_reduce_sum_with_empty_axes():
         assert output_shape(model) == expected
 
 
+def test_reduce_sum_with_omitted_axes_placeholder():
+    input_shape = ["N", 3, "H", 5]
+    for attrs, expected in (
+        ({"keepdims": 0}, []),
+        ({}, [1, 1, 1, 1]),
+        ({"noop_with_empty_axes": 1}, input_shape),
+    ):
+        graph = helper.make_graph(
+            [
+                helper.make_node("Flatten", ["X"], ["Z"], axis=2),
+                helper.make_node("ReduceSum", ["X", ""], ["Y"], **attrs),
+            ],
+            "ReduceSum",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, input_shape)],
+            [
+                helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None] * len(expected)),
+                helper.make_tensor_value_info("Z", TensorProto.FLOAT, [None, None]),
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        onnx.checker.check_model(model, full_check=True)
+        inferred = shape_infer(model)
+        # Falling back to ONNX for the whole graph loses Flatten's symbolic products.
+        assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
+
+
 def test_reshape_allowzero_preserves_literal_zeros():
     for attrs, target, expected in (
         ({}, [0, 0], ["N", 0]),

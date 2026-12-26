@@ -394,11 +394,11 @@ class TestCoreFunctions:
         np.testing.assert_array_equal(output, [0, -1, 2])
 
     @pytest.mark.parametrize(
-        "op_type", ["EyeLike", "RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike"]
+        "op_type", ["Bernoulli", "EyeLike", "RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike"]
     )
     def test_convert_data_format_fp32_dtype_attribute(self, op_type):
         """A float16 dtype attribute is converted with the tensor it describes."""
-        takes_input = op_type == "EyeLike" or op_type.endswith("Like")
+        takes_input = op_type == "Bernoulli" or op_type.endswith("Like")
         attrs = {} if takes_input else {"shape": [2, 2]}
         graph = helper.make_graph(
             [
@@ -409,7 +409,7 @@ class TestCoreFunctions:
             [helper.make_tensor_value_info("x", TensorProto.FLOAT16, [2, 2])],
             [helper.make_tensor_value_info("y", TensorProto.FLOAT16, [2, 2])],
         )
-        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 15)])
         model.ir_version = 7
 
         slimmed = slim(model, dtype="fp32")

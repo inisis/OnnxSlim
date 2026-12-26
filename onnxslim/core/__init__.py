@@ -207,7 +207,14 @@ def convert_data_format(model: onnx.ModelProto, dtype: str) -> onnx.ModelProto:
                     if node.attrs["value"].dtype == np.float16:
                         node.attrs["value"].values = node.attrs["value"].values.astype(np.float32)
                         node.outputs[0].dtype = np.float32
-            elif node.op in ("EyeLike", "RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike"):
+            elif node.op in (
+                "Bernoulli",
+                "EyeLike",
+                "RandomNormal",
+                "RandomNormalLike",
+                "RandomUniform",
+                "RandomUniformLike",
+            ):
                 # These set the output type by attribute.
                 if node.attrs.get("dtype") == onnx.TensorProto.FLOAT16:
                     node.attrs["dtype"] = dtype_to_onnx(np.float32)

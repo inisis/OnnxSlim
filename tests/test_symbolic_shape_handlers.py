@@ -65,6 +65,29 @@ def test_symbolic_extrema_use_all_inputs(op_type: str, a: int, b: int, inputs: l
     assert output_shape(model) == ["N" if len(inputs) == 1 else f"{op_type}({b}, N)"]
 
 
+@pytest.mark.parametrize("op_type,last", [("Max", -(2**31)), ("Min", 2**31)])
+def test_symbolic_extrema_keep_last_unbounded_input(op_type, last):
+    first = last - 1 if op_type == "Max" else last + 1
+    graph = helper.make_graph(
+        [
+            helper.make_node(op_type, ["first", "last"], ["bound"]),
+            # Translate the bound into a small, positive dimension.
+            helper.make_node("Sub", ["bound", "offset"], ["shape"]),
+            helper.make_node("ConstantOfShape", ["shape"], ["output"]),
+        ],
+        op_type,
+        [],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [None])],
+        [
+            helper.make_tensor(name, TensorProto.INT64, [1], [value])
+            for name, value in (("first", first), ("last", last), ("offset", last - 3))
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+
+    assert output_shape(model) == [3]
+
+
 def test_space_depth_preserves_symbolic_relations():
     space_to_depth = unary_model("SpaceToDepth", ["N", "C", "H", "W"], blocksize=2)
     depth_to_space = unary_model("DepthToSpace", ["N", "C", "H", "W"], blocksize=2)

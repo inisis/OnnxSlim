@@ -235,6 +235,36 @@ class TestShapeFolding:
         assert len(shape_nodes) == 0, "Shape node should be folded"
         assert len(gather_nodes) == 0, "Gather node should be folded"
 
+    @pytest.mark.parametrize(
+        ("indices", "expected"),
+        [
+            ([1, 3], [3, 5]),
+            ([[1], [3]], [[3], [5]]),
+            ([[1, -1], [1, 1]], [[3, 5], [3, 3]]),
+            (np.empty((0, 2), dtype=np.int64), np.empty((0, 2), dtype=np.int64)),
+        ],
+    )
+    def test_fold_shape_gather_preserves_indices_shape(self, indices, expected):
+        """Gather can select static dimensions even when the full shape is dynamic."""
+        x = gs.Variable("x", dtype=np.float32, shape=("N", 3, "H", 5))
+        shape = gs.Variable("shape", dtype=np.int64, shape=(4,))
+        index = gs.Constant("index", values=np.array(indices, dtype=np.int64))
+        gathered = gs.Variable("gathered", dtype=np.int64, shape=index.shape)
+        output = gs.Variable("output", dtype=np.int64, shape=index.shape)
+        nodes = [
+            gs.Node(op="Shape", inputs=[x], outputs=[shape]),
+            gs.Node(op="Gather", inputs=[shape, index], outputs=[gathered]),
+            gs.Node(op="Identity", inputs=[gathered], outputs=[output]),
+        ]
+        graph = gs.Graph(nodes=nodes, inputs=[x], outputs=[output])
+
+        graph.fold_constants()
+
+        assert isinstance(gathered, gs.Constant)
+        assert gathered.values.dtype == np.int64
+        assert gathered.values.shape == index.shape
+        np.testing.assert_array_equal(gathered.values, expected)
+
     def test_fold_shape_slice_without_start_end(self):
         """Test fold_shape_slice with basic Shape + Slice pattern."""
         # Create input variable with known shape

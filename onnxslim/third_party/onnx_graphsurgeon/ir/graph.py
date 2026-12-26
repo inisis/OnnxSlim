@@ -988,7 +988,7 @@ class Graph:
                     return None
             else:
                 shape = []
-                for index in indices:
+                for index in indices.flat:
                     idx = int(index)
                     # Handle negative indices relative to shape_slice
                     if idx < 0:
@@ -999,7 +999,8 @@ class Graph:
                 if misc.is_dynamic_shape(shape):
                     return None
 
-            return np.array(shape, dtype=np.int64)
+            # Shape is 1-D, so Gather preserves the full shape of the indices.
+            return np.array(shape, dtype=np.int64).reshape(indices.shape)
 
         def fold_shape_slice(tensor):
             """Fold tensor shape slice information into a NumPy array of int64 type.

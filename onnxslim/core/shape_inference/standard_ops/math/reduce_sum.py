@@ -19,7 +19,8 @@ class ReduceSumHandler(ShapeHandler):
 
     def infer_shape(self, node, ctx) -> None:
         keep_dims = get_attribute(node, "keepdims", 1)
-        if get_opset(ctx.out_mp_) >= 13 and len(node.input) > 1:
+        # An empty name omits the optional axes input, just like a missing slot.
+        if get_opset(ctx.out_mp_) >= 13 and len(node.input) > 1 and node.input[1]:
             axes = ctx.try_get_value(node, 1)
             vi = ctx.known_vi_[node.output[0]]
             if axes is None:

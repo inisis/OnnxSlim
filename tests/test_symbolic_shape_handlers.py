@@ -2,6 +2,7 @@ import copy
 
 import numpy as np
 import onnx
+import pytest
 from onnx import helper, numpy_helper, TensorProto
 from onnxslim.core import shape_infer
 
@@ -39,6 +40,54 @@ def test_flatten_preserves_symbolic_products():
     model = unary_model("Flatten", ["N", 3, "H", 5], axis=2)
 
     assert output_shape(model) == ["3*N", "5*H"]
+
+
+@pytest.mark.parametrize("op_type,a,b", [("Max", 2, 3), ("Min", 5, 4)])
+@pytest.mark.parametrize("inputs", [["a", "b", "shape"], ["shape", "a", "b"], ["shape"]])
+def test_symbolic_extrema_use_all_inputs(op_type: str, a: int, b: int, inputs: list) -> None:
+    graph = helper.make_graph(
+        [
+            helper.make_node("Shape", ["input"], ["shape"]),
+            helper.make_node(op_type, inputs, ["bound"]),
+            helper.make_node("ConstantOfShape", ["bound"], ["output"]),
+        ],
+        op_type,
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N"])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [None])],
+        [
+            helper.make_tensor(name, TensorProto.INT64, [1], [value])
+            for name, value in (("a", a), ("b", b))
+            if name in inputs
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+
+    assert output_shape(model) == ["N" if len(inputs) == 1 else f"{op_type}({b}, N)"]
+
+
+@pytest.mark.parametrize("op_type,sign", [("Min", 1), ("Max", -1)])
+@pytest.mark.parametrize("inputs", [["b", "a", "c"], ["a", "b", "c"], ["a", "c", "b"]])
+def test_symbolic_extrema_all_unbounded_inputs(op_type, sign, inputs):
+    k = 2**31
+    # Mirror the subtraction for Max so both output dimensions are positive.
+    diff = ["bound", "offset"] if op_type == "Min" else ["offset", "bound"]
+    graph = helper.make_graph(
+        [
+            helper.make_node(op_type, inputs, ["bound"]),
+            helper.make_node("Sub", diff, ["shape"]),
+            helper.make_node("ConstantOfShape", ["shape"], ["output"]),
+        ],
+        op_type,
+        [],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [None])],
+        [
+            helper.make_tensor(name, TensorProto.INT64, [1], [sign * (k + delta)])
+            for name, delta in (("a", 3), ("b", 2), ("c", 5), ("offset", 0))
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+
+    assert output_shape(model) == [2]
 
 
 def test_space_depth_preserves_symbolic_relations():

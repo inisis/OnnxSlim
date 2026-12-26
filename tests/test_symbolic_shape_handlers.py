@@ -2,6 +2,7 @@ import copy
 
 import numpy as np
 import onnx
+import pytest
 from onnx import helper, numpy_helper, TensorProto
 from onnxslim.core import shape_infer
 
@@ -39,6 +40,54 @@ def test_flatten_preserves_symbolic_products():
     model = unary_model("Flatten", ["N", 3, "H", 5], axis=2)
 
     assert output_shape(model) == ["3*N", "5*H"]
+
+
+@pytest.mark.parametrize("op_type,a,b", [("Max", 2, 3), ("Min", 5, 4)])
+@pytest.mark.parametrize("inputs", [["a", "b", "shape"], ["shape", "a", "b"], ["shape"]])
+def test_symbolic_extrema_use_all_inputs(op_type: str, a: int, b: int, inputs: list) -> None:
+    graph = helper.make_graph(
+        [
+            helper.make_node("Shape", ["input"], ["shape"]),
+            helper.make_node(op_type, inputs, ["bound"]),
+            helper.make_node("ConstantOfShape", ["bound"], ["output"]),
+        ],
+        op_type,
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N"])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [None])],
+        [
+            helper.make_tensor(name, TensorProto.INT64, [1], [value])
+            for name, value in (("a", a), ("b", b))
+            if name in inputs
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+
+    assert output_shape(model) == ["N" if len(inputs) == 1 else f"{op_type}({b}, N)"]
+
+
+@pytest.mark.parametrize("op_type,sign", [("Min", 1), ("Max", -1)])
+@pytest.mark.parametrize("inputs", [["b", "a", "c"], ["a", "b", "c"], ["a", "c", "b"]])
+def test_symbolic_extrema_all_unbounded_inputs(op_type, sign, inputs):
+    k = 2**31
+    # Mirror the subtraction for Max so both output dimensions are positive.
+    diff = ["bound", "offset"] if op_type == "Min" else ["offset", "bound"]
+    graph = helper.make_graph(
+        [
+            helper.make_node(op_type, inputs, ["bound"]),
+            helper.make_node("Sub", diff, ["shape"]),
+            helper.make_node("ConstantOfShape", ["shape"], ["output"]),
+        ],
+        op_type,
+        [],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [None])],
+        [
+            helper.make_tensor(name, TensorProto.INT64, [1], [sign * (k + delta)])
+            for name, delta in (("a", 3), ("b", 2), ("c", 5), ("offset", 0))
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+
+    assert output_shape(model) == [2]
 
 
 def test_space_depth_preserves_symbolic_relations():
@@ -118,6 +167,32 @@ def test_reduce_sum_with_empty_axes():
         assert output_shape(model) == expected
 
 
+def test_reduce_sum_with_omitted_axes_placeholder():
+    input_shape = ["N", 3, "H", 5]
+    for attrs, expected in (
+        ({"keepdims": 0}, []),
+        ({}, [1, 1, 1, 1]),
+        ({"noop_with_empty_axes": 1}, input_shape),
+    ):
+        graph = helper.make_graph(
+            [
+                helper.make_node("Flatten", ["X"], ["Z"], axis=2),
+                helper.make_node("ReduceSum", ["X", ""], ["Y"], **attrs),
+            ],
+            "ReduceSum",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, input_shape)],
+            [
+                helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None] * len(expected)),
+                helper.make_tensor_value_info("Z", TensorProto.FLOAT, [None, None]),
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        onnx.checker.check_model(model, full_check=True)
+        inferred = shape_infer(model)
+        # Falling back to ONNX for the whole graph loses Flatten's symbolic products.
+        assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
+
+
 def test_reshape_allowzero_preserves_literal_zeros():
     for attrs, target, expected in (
         ({}, [0, 0], ["N", 0]),
@@ -167,3 +242,118 @@ def test_split_num_outputs_keeps_smaller_last_chunk():
         )
         for output, expected_output in zip(inferred_sess.run(None, {"input": data}), expected):
             np.testing.assert_array_equal(output, expected_output)
+
+
+def test_pad_18_applies_pads_in_explicit_axis_order():
+    import onnxruntime as ort
+
+    cases = (
+        ([-1, 0], [2, 1, 3, 0], [3, 3, 9], ((1, 0), (0, 0), (2, 3))),
+        (None, [1, 0, 2, 0, 0, 3], [3, 3, 9], ((1, 0), (0, 0), (2, 3))),
+    )
+    for axes, pads, expected_shape, numpy_pads in cases:
+        inputs = ["input", "pads"]
+        initializers = [numpy_helper.from_array(np.array(pads, dtype=np.int64), name="pads")]
+        if axes is not None:
+            inputs.extend(["", "axes"])
+            initializers.append(numpy_helper.from_array(np.array(axes, dtype=np.int64), name="axes"))
+        graph = helper.make_graph(
+            [helper.make_node("Pad", inputs, ["output"])],
+            "pad_axes",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, [2, 3, 4])],
+            [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+            initializer=initializers,
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8)
+        inferred = shape_infer(model)
+        assert value_info_shape(inferred.graph.output[0]) == expected_shape
+        onnx.checker.check_model(inferred, full_check=True)
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+        opts.intra_op_num_threads = 1
+        sess = ort.InferenceSession(inferred.SerializeToString(), opts, providers=["CPUExecutionProvider"])
+        data = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+        np.testing.assert_array_equal(sess.run(None, {"input": data})[0], np.pad(data, numpy_pads))
+
+
+def test_pad_18_preserves_symbolic_size_on_selected_axis():
+    graph = helper.make_graph(
+        [helper.make_node("Pad", ["input", "pads", "", "axes"], ["output"])],
+        "pad_symbolic_axis",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", 3, "W"])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+        initializer=[
+            numpy_helper.from_array(np.array([2, 3], dtype=np.int64), name="pads"),
+            numpy_helper.from_array(np.array([-1], dtype=np.int64), name="axes"),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8)
+
+    assert output_shape(model) == ["N", 3, "W + 5"]
+
+
+def test_pad_18_keeps_unaffected_axes_with_dynamic_pads():
+    graph = helper.make_graph(
+        [helper.make_node("Pad", ["input", "pads", "", "axes"], ["output"])],
+        "pad_dynamic_pads",
+        [
+            helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", 3, "W"]),
+            helper.make_tensor_value_info("pads", TensorProto.INT64, [2]),
+        ],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+        initializer=[numpy_helper.from_array(np.array([-1], dtype=np.int64), name="axes")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8)
+
+    shape = output_shape(model)
+    assert shape[:2] == ["N", 3]
+    assert isinstance(shape[2], str) and shape[2] != "W"
+
+
+def test_pad_18_uses_unknown_dims_for_symbolic_axes_from_shape():
+    import onnxruntime as ort
+    from onnxslim import slim
+
+    graph = helper.make_graph(
+        [
+            helper.make_node("Shape", ["axis_selector"], ["axes"]),
+            helper.make_node("Pad", ["input", "pads", "", "axes"], ["output"]),
+            helper.make_node("Flatten", ["input"], ["flattened"], axis=1),
+        ],
+        "pad_symbolic_axes_from_shape",
+        [
+            helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", 3, "W"]),
+            helper.make_tensor_value_info("axis_selector", TensorProto.FLOAT, ["A"]),
+        ],
+        [
+            helper.make_tensor_value_info("output", TensorProto.FLOAT, [None, None, None]),
+            helper.make_tensor_value_info("flattened", TensorProto.FLOAT, [None, None]),
+        ],
+        [numpy_helper.from_array(np.array([2, 3], dtype=np.int64), name="pads")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8)
+    onnx.checker.check_model(model, full_check=True)
+    inferred = shape_infer(copy.deepcopy(model))
+    onnx.checker.check_model(inferred, full_check=True)
+
+    # Native inference can also guess Pad's rank, but does not preserve the
+    # unrelated symbolic product. This ensures the pipeline did not fall back.
+    output_dims = value_info_shape(inferred.graph.output[0])
+    assert len(output_dims) == 3
+    assert all(isinstance(dim, str) and dim for dim in output_dims)
+    assert len(set(output_dims)) == 3
+    assert value_info_shape(inferred.graph.output[1]) == ["N", "3*W"]
+
+    slimmed = slim(model)
+    onnx.checker.check_model(slimmed, full_check=True)
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    opts.intra_op_num_threads = 1
+    sess = ort.InferenceSession(slimmed.SerializeToString(), opts, providers=["CPUExecutionProvider"])
+    data = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+    for axis in (1, 2):
+        outputs = sess.run(None, {"input": data, "axis_selector": np.zeros(axis, dtype=np.float32)})
+        numpy_pads = [(0, 0)] * 3
+        numpy_pads[axis] = (2, 3)
+        np.testing.assert_array_equal(outputs[0], np.pad(data, numpy_pads))
+        np.testing.assert_array_equal(outputs[1], data.reshape(2, 12))

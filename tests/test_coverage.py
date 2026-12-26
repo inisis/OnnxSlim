@@ -437,6 +437,30 @@ class TestCoreFunctions:
         output = session.run(None, {"x": np.array([0.5, -1.7, 2.9], dtype=np.float32)})[0]
         np.testing.assert_array_equal(output, [0, -1, 2])
 
+    @pytest.mark.parametrize(
+        "op_type", ["Bernoulli", "EyeLike", "RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike"]
+    )
+    def test_convert_data_format_fp32_dtype_attribute(self, op_type):
+        """A float16 dtype attribute is converted with the tensor it describes."""
+        takes_input = op_type == "Bernoulli" or op_type.endswith("Like")
+        attrs = {} if takes_input else {"shape": [2, 2]}
+        graph = helper.make_graph(
+            [
+                helper.make_node(op_type, ["x"] if takes_input else [], ["r"], dtype=TensorProto.FLOAT16, **attrs),
+                helper.make_node("Add", ["x", "r"], ["y"]),
+            ],
+            "dtype-attribute",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT16, [2, 2])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT16, [2, 2])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 15)])
+        model.ir_version = 7
+
+        slimmed = slim(model, dtype="fp32")
+
+        session = ort.InferenceSession(slimmed.SerializeToString(), providers=["CPUExecutionProvider"])
+        assert session.run(None, {"x": np.ones((2, 2), dtype=np.float32)})[0].dtype == np.float32
+
     def test_convert_data_format_fp32_keeps_gather_indices(self):
         """The indices of a Gather stay integers."""
         table = np.arange(6, dtype=np.float32).reshape(3, 2)
@@ -683,6 +707,24 @@ class TestSlimFunction:
 
         assert slimmed is not None
 
+    def test_slim_keeps_sequence_output_type(self):
+        """A sequence output stays a sequence after several optimization passes."""
+        graph = helper.make_graph(
+            [helper.make_node("SplitToSequence", ["x"], ["y"])],
+            "sequence-output",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [3])],
+            [helper.make_tensor_sequence_value_info("y", TensorProto.FLOAT, None)],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        model.ir_version = 7
+
+        slimmed = slim(model)
+
+        assert slimmed.graph.output[0].type.HasField("sequence_type")
+        session = ort.InferenceSession(slimmed.SerializeToString(), providers=["CPUExecutionProvider"])
+        x = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+        np.testing.assert_array_equal(session.run(None, {"x": x})[0], [[1.0], [2.0], [3.0]])
+
     def test_slim_inspect_mode(self):
         """Test slim in inspect mode."""
         model = TestModelCreation.create_simple_conv_model()
@@ -749,6 +791,27 @@ class TestDumpModelInfo:
                 assert os.path.exists(csv_path)
             finally:
                 os.chdir(old_cwd)
+
+    def test_dump_model_info_multiple_outputs(self, tmp_path, monkeypatch):
+        """A node with two outputs gets one CSV row per output."""
+        graph = helper.make_graph(
+            [
+                helper.make_node("Split", ["x", "sizes"], ["a", "b"], name="split"),
+                helper.make_node("Add", ["a", "b"], ["y"], name="add"),
+            ],
+            "split-add",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [4])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+            [numpy_helper.from_array(np.array([1, 3], dtype=np.int64), "sizes")],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        onnx.save(onnx.shape_inference.infer_shapes(model), str(tmp_path / "split.onnx"))
+        monkeypatch.chdir(tmp_path)
+
+        slim(["split.onnx"], inspect=True, dump_to_disk=True)
+
+        rows = (tmp_path / "split.onnx_model_info.csv").read_text().splitlines()
+        assert rows[1:] == ['split,Split,float32,"(1,)"', ',,float32,"(3,)"']
 
 
 class TestUpdateOutputsDims:

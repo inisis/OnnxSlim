@@ -163,6 +163,41 @@ def test_reshape_allowzero_preserves_literal_zeros():
         assert output_shape(model) == expected
 
 
+def test_resize_with_axes_keeps_other_dimensions():
+    import onnxruntime as ort
+
+    for attrs, name, values, expected in (
+        ({"axes": [2, 3]}, "sizes", np.array([16, 5], dtype=np.int64), ["N", 3, 16, 5]),
+        ({"axes": [-1, 2]}, "sizes", np.array([5, 16], dtype=np.int64), ["N", 3, 16, 5]),
+        ({"axes": [3, 2]}, "scales", np.array([2.0, 0.5], dtype=np.float32), ["N", 3, 4, 20]),
+        (
+            {"axes": [2, 3], "keep_aspect_ratio_policy": "not_larger"},
+            "sizes",
+            np.array([16, 5], dtype=np.int64),
+            ["N", 3, 4, 5],
+        ),
+        (
+            {"axes": [2, 3], "keep_aspect_ratio_policy": "not_smaller"},
+            "sizes",
+            np.array([16, 5], dtype=np.int64),
+            ["N", 3, 16, 20],
+        ),
+    ):
+        inputs = ["input", "", "scales"] if name == "scales" else ["input", "", "", "sizes"]
+        graph = helper.make_graph(
+            [helper.make_node("Resize", inputs, ["output"], **attrs)],
+            "Resize",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", 3, 8, 10])],
+            [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+            [numpy_helper.from_array(values, name)],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=10)
+        sess = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+        (actual,) = sess.run(None, {"input": np.zeros((2, 3, 8, 10), dtype=np.float32)})
+        assert list(actual.shape) == [2, *expected[1:]]
+        assert output_shape(model) == expected
+
+
 def test_split_num_outputs_keeps_smaller_last_chunk():
     import onnxruntime as ort
 

@@ -247,6 +247,7 @@ class GemmMulPatternMatcher(PatternMatcher):
                 )
             )
             and mul_bias_variable
+            and len(gemm_node.users) == 1
             and len(reshape_node.users) == 1
         ):
             gemm_attr = gemm_node.attrs

@@ -2,9 +2,12 @@ import os
 
 import numpy as np
 import onnx
+import onnxruntime as ort
 import torch
 import torch.nn as nn
+from onnx import TensorProto, helper, numpy_helper
 
+import onnxslim
 import onnxslim.third_party.onnx_graphsurgeon as gs
 from onnxslim.core.optimization.subexpression_elimination import (
     can_be_replaced,
@@ -12,6 +15,24 @@ from onnxslim.core.optimization.subexpression_elimination import (
     subexpression_elimination,
 )
 from onnxslim.core.optimization.weight_tying import tie_weights
+
+
+def make_model(nodes, outputs, initializers, input_shape=(4,)):
+    graph = helper.make_graph(
+        nodes,
+        "cse",
+        [helper.make_tensor_value_info("X", TensorProto.FLOAT, list(input_shape))],
+        [helper.make_tensor_value_info(*output) for output in outputs],
+        initializers,
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    model.ir_version = 7
+    return model
+
+
+def run_model(model, feeds):
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    return session.run(None, feeds)
 
 
 class TestSubexpressionElimination:
@@ -114,6 +135,72 @@ class TestSubexpressionElimination:
         node6 = gs.Node(op="Add", name="add5", domain="case.local", inputs=[input1, input2])
         node6.attrs = {"axis": 1}
         assert not can_be_replaced(node1, node6)
+
+    def test_omitted_optional_inputs_are_positional(self):
+        """A lower clamp and an upper clamp on the same bound are different operations."""
+        model = make_model(
+            [
+                helper.make_node("Clip", ["X", "zero", ""], ["A"]),
+                helper.make_node("Clip", ["X", "", "zero"], ["B"]),
+                helper.make_node("Sub", ["A", "B"], ["Y"]),
+            ],
+            [("Y", TensorProto.FLOAT, [4])],
+            [numpy_helper.from_array(np.array(0.0, dtype=np.float32), "zero")],
+        )
+        feeds = {"X": np.array([-5, -1, 3, 10], dtype=np.float32)}
+        expected = run_model(model, feeds)
+
+        optimized = onnxslim.slim(model)
+
+        assert [node.op_type for node in optimized.graph.node].count("Clip") == 2
+        np.testing.assert_allclose(run_model(optimized, feeds)[0], expected[0])
+
+    def test_trailing_omitted_inputs_are_ignored(self):
+        x, low = gs.Variable(name="x"), gs.Variable(name="low")
+        explicit = gs.Node(op="Clip", inputs=[x, low, gs.Variable.empty()])
+        implicit = gs.Node(op="Clip", inputs=[x, low])
+
+        assert can_be_replaced(explicit, implicit)
+
+    def test_explicit_and_implicit_trailing_omissions_are_merged(self):
+        """Clip(X, zero, "") and Clip(X, zero) are the same operation."""
+        model = make_model(
+            [
+                helper.make_node("Clip", ["X", "zero", ""], ["A"]),
+                helper.make_node("Clip", ["X", "zero"], ["B"]),
+                helper.make_node("Add", ["A", "B"], ["Y"]),
+            ],
+            [("Y", TensorProto.FLOAT, [4])],
+            [numpy_helper.from_array(np.array(0.0, dtype=np.float32), "zero")],
+        )
+        feeds = {"X": np.array([-5, -1, 3, 10], dtype=np.float32)}
+        expected = run_model(model, feeds)
+
+        optimized = onnxslim.slim(model)
+
+        assert [node.op_type for node in optimized.graph.node].count("Clip") == 1
+        np.testing.assert_allclose(run_model(optimized, feeds)[0], expected[0])
+
+    def test_nodes_with_different_used_outputs_are_kept(self):
+        """A MaxPool without indices cannot replace a MaxPool with indices."""
+        model = make_model(
+            [
+                helper.make_node("MaxPool", ["X"], ["A"], kernel_shape=[2]),
+                helper.make_node("MaxPool", ["X"], ["B", "I"], kernel_shape=[2]),
+                helper.make_node("Cast", ["I"], ["F"], to=TensorProto.FLOAT),
+                helper.make_node("Add", ["A", "B"], ["S"]),
+                helper.make_node("Add", ["S", "F"], ["Y"]),
+            ],
+            [("Y", TensorProto.FLOAT, [1, 1, 3])],
+            [],
+            input_shape=[1, 1, 4],
+        )
+        feeds = {"X": np.array([[[1, 4, 2, 3]]], dtype=np.float32)}
+        expected = run_model(model, feeds)
+
+        optimized = onnxslim.slim(model)
+
+        np.testing.assert_allclose(run_model(optimized, feeds)[0], expected[0])
 
     def test_duplicate_node_with_graph_output_keeps_output_node(self):
         """Duplicate nodes should keep the graph-output producer to avoid dangling consumers."""

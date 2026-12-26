@@ -2,6 +2,8 @@ import copy
 
 import numpy as np
 import onnx
+import pytest
+import sympy
 from onnx import helper, numpy_helper, TensorProto
 from onnxslim.core import shape_infer
 
@@ -193,6 +195,68 @@ def test_split_num_outputs_keeps_smaller_last_chunk():
         )
         for output, expected_output in zip(inferred_sess.run(None, {"input": data}), expected):
             np.testing.assert_array_equal(output, expected_output)
+
+
+@pytest.mark.parametrize("ceil_mode", [0, 1])
+def test_lp_pool_preserves_symbolic_spatial_formula(ceil_mode):
+    model = unary_model(
+        "LpPool", ["N", 3, "H", "W"], kernel_shape=[2, 2], strides=[2, 2], ceil_mode=ceil_mode
+    )
+    height, width = ("ceiling(H/2)", "ceiling(W/2)") if ceil_mode else ("(H//2)", "(W//2)")
+
+    shape = output_shape(model)
+
+    assert shape[:2] == ["N", 3]
+    assert shape[2:] == [height, width]
+
+
+def test_lp_pool_matches_onnx_for_concrete_shapes():
+    model = unary_model(
+        "LpPool", [1, 3, 9, 11], kernel_shape=[3, 3], strides=[2, 2], pads=[1, 1, 1, 1]
+    )
+
+    assert output_shape(model) == onnx_output_shape(model)
+
+
+@pytest.mark.parametrize(
+    "op_type, attrs, width, expected",
+    [
+        ("LpPool", {"kernel_shape": [3], "strides": [2], "auto_pad": "SAME_UPPER"}, 9, 5),
+        ("LpPool", {"kernel_shape": [3], "strides": [2], "auto_pad": "SAME_LOWER"}, 9, 5),
+        ("MaxPool", {"kernel_shape": [3], "strides": [2], "auto_pad": "SAME_UPPER"}, 9, 5),
+        ("AveragePool", {"kernel_shape": [3], "strides": [2], "auto_pad": "SAME_LOWER"}, 9, 5),
+        ("LpPool", {"kernel_shape": [2], "strides": [2], "pads": [0, 1], "ceil_mode": 1}, 8, 4),
+        ("MaxPool", {"kernel_shape": [2], "strides": [2], "pads": [0, 1], "ceil_mode": 1}, 8, 4),
+        ("AveragePool", {"kernel_shape": [2], "strides": [2], "pads": [0, 1], "ceil_mode": 1}, 8, 4),
+        ("MaxPool", {"kernel_shape": [2], "strides": [2], "dilations": [2], "auto_pad": "SAME_UPPER"}, 9, 4),
+        (
+            "MaxPool",
+            {"kernel_shape": [3], "strides": [4], "dilations": [3], "auto_pad": "SAME_UPPER", "ceil_mode": 1},
+            12,
+            2,
+        ),
+        ("MaxPool", {"kernel_shape": [2], "strides": [2], "dilations": [2], "auto_pad": "SAME_UPPER"}, 2, 1),
+        ("MaxPool", {"kernel_shape": [2], "strides": [1], "dilations": [3], "auto_pad": "SAME_UPPER"}, 2, 0),
+        ("MaxPool", {"kernel_shape": [2], "strides": [1], "dilations": [3], "auto_pad": "SAME_LOWER"}, 2, 0),
+        ("LpPool", {"kernel_shape": [2], "strides": [1], "dilations": [3], "auto_pad": "SAME_UPPER"}, 2, 0),
+        ("MaxPool", {"kernel_shape": [2], "strides": [2], "dilations": [3], "auto_pad": "SAME_UPPER"}, 2, 0),
+        ("MaxPool", {"kernel_shape": [4], "strides": [2], "dilations": [2], "auto_pad": "SAME_UPPER"}, 4, 1),
+        ("MaxPool", {"kernel_shape": [2], "strides": [1], "dilations": [3], "auto_pad": "SAME_UPPER", "ceil_mode": 1}, 2, 0),
+    ],
+)
+def test_symbolic_pool_shape_matches_onnxruntime(op_type, attrs, width, expected):
+    model = unary_model(op_type, ["N", 3, "W"], **attrs)
+    model.graph.output[0].type.tensor_type.elem_type = TensorProto.FLOAT
+    dim = sympy.sympify(output_shape(model)[2], locals={"W": sympy.Symbol("W")})
+
+    assert dim.subs("W", width) == expected
+
+    # ONNX Runtime before 1.21 computes some of these sizes differently
+    ort = pytest.importorskip("onnxruntime", minversion="1.21")
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    real = session.run(None, {"input": np.zeros((1, 3, width), np.float32)})[0].shape[2]
+
+    assert real == expected
 
 
 def test_pad_18_applies_pads_in_explicit_axis_order():

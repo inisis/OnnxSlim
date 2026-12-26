@@ -393,6 +393,30 @@ class TestCoreFunctions:
         output = session.run(None, {"x": np.array([0.5, -1.7, 2.9], dtype=np.float32)})[0]
         np.testing.assert_array_equal(output, [0, -1, 2])
 
+    @pytest.mark.parametrize(
+        "op_type", ["Bernoulli", "EyeLike", "RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike"]
+    )
+    def test_convert_data_format_fp32_dtype_attribute(self, op_type):
+        """A float16 dtype attribute is converted with the tensor it describes."""
+        takes_input = op_type == "Bernoulli" or op_type.endswith("Like")
+        attrs = {} if takes_input else {"shape": [2, 2]}
+        graph = helper.make_graph(
+            [
+                helper.make_node(op_type, ["x"] if takes_input else [], ["r"], dtype=TensorProto.FLOAT16, **attrs),
+                helper.make_node("Add", ["x", "r"], ["y"]),
+            ],
+            "dtype-attribute",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT16, [2, 2])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT16, [2, 2])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 15)])
+        model.ir_version = 7
+
+        slimmed = slim(model, dtype="fp32")
+
+        session = ort.InferenceSession(slimmed.SerializeToString(), providers=["CPUExecutionProvider"])
+        assert session.run(None, {"x": np.ones((2, 2), dtype=np.float32)})[0].dtype == np.float32
+
     def test_convert_data_format_fp32_keeps_gather_indices(self):
         """The indices of a Gather stay integers."""
         table = np.arange(6, dtype=np.float32).reshape(3, 2)

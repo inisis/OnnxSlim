@@ -65,27 +65,29 @@ def test_symbolic_extrema_use_all_inputs(op_type: str, a: int, b: int, inputs: l
     assert output_shape(model) == ["N" if len(inputs) == 1 else f"{op_type}({b}, N)"]
 
 
-@pytest.mark.parametrize("op_type,last", [("Max", -(2**31)), ("Min", 2**31)])
-def test_symbolic_extrema_keep_last_unbounded_input(op_type, last):
-    first = last - 1 if op_type == "Max" else last + 1
+@pytest.mark.parametrize("op_type,sign", [("Min", 1), ("Max", -1)])
+@pytest.mark.parametrize("inputs", [["b", "a", "c"], ["a", "b", "c"], ["a", "c", "b"]])
+def test_symbolic_extrema_all_unbounded_inputs(op_type, sign, inputs):
+    k = 2**31
+    # Mirror the subtraction for Max so both output dimensions are positive.
+    diff = ["bound", "offset"] if op_type == "Min" else ["offset", "bound"]
     graph = helper.make_graph(
         [
-            helper.make_node(op_type, ["first", "last"], ["bound"]),
-            # Translate the bound into a small, positive dimension.
-            helper.make_node("Sub", ["bound", "offset"], ["shape"]),
+            helper.make_node(op_type, inputs, ["bound"]),
+            helper.make_node("Sub", diff, ["shape"]),
             helper.make_node("ConstantOfShape", ["shape"], ["output"]),
         ],
         op_type,
         [],
         [helper.make_tensor_value_info("output", TensorProto.FLOAT, [None])],
         [
-            helper.make_tensor(name, TensorProto.INT64, [1], [value])
-            for name, value in (("first", first), ("last", last), ("offset", last - 3))
+            helper.make_tensor(name, TensorProto.INT64, [1], [sign * (k + delta)])
+            for name, delta in (("a", 3), ("b", 2), ("c", 5), ("offset", 0))
         ],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
 
-    assert output_shape(model) == [3]
+    assert output_shape(model) == [2]
 
 
 def test_space_depth_preserves_symbolic_relations():

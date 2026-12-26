@@ -12,10 +12,8 @@ def infer_symbolic_compute_ops(node, ctx):
     """Handles symbolic computation operations for given node based on predefined functions."""
 
     def extremum(values, op, is_sentinel):
-        """Ignore unbounded inputs, keeping the last value if all are sentinels."""
-        operands = [v for v in values if not (is_literal(v) and is_sentinel(int(v)))]
-        if not operands:
-            return values[-1]
+        """Ignore unbounded inputs unless all inputs are unbounded."""
+        operands = [v for v in values if not (is_literal(v) and is_sentinel(int(v)))] or values
         return operands[0] if len(operands) == 1 else op(*operands)
 
     funcs = {

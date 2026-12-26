@@ -986,6 +986,39 @@ class TestFusionPatterns(unittest.TestCase):
                     np.testing.assert_allclose(result, reference)
                 self.assertEqual(any(node.op_type == "Mul" for node in optimized.graph.node), keep_mul)
 
+    def test_gemm_reshape_mul_keeps_weights_shared_with_another_node(self):
+        import onnxruntime as ort
+
+        input_data = np.ones((2, 4), dtype=np.float32)
+        weight = np.arange(12, dtype=np.float32).reshape(3, 4)
+        graph = helper.make_graph(
+            [
+                helper.make_node("Gemm", ["input", "weight"], ["gemm_out"], transB=1),
+                helper.make_node("Reshape", ["gemm_out", "shape"], ["reshape_out"]),
+                helper.make_node("Mul", ["reshape_out", "scale"], ["output"]),
+                helper.make_node("Relu", ["gemm_out"], ["relu_out"]),
+            ],
+            "gemm-reshape-mul-shared",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, [2, 4])],
+            [
+                helper.make_tensor_value_info("output", TensorProto.FLOAT, [2, 3]),
+                helper.make_tensor_value_info("relu_out", TensorProto.FLOAT, [2, 3]),
+            ],
+            initializer=[
+                numpy_helper.from_array(weight, "weight"),
+                numpy_helper.from_array(np.array([2, 3], dtype=np.int64), "shape"),
+                numpy_helper.from_array(np.array([2, 3, 4], dtype=np.float32), "scale"),
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=7)
+
+        def run(model):
+            session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+            return session.run(None, {"input": input_data})
+
+        for result, reference in zip(run(onnxslim.slim(model)), run(model)):
+            np.testing.assert_allclose(result, reference)
+
     def test_gemm_mul_uses_schema_default_attributes(self):
         input_tensor = helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3])
         output_tensor = helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 3])

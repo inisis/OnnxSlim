@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 import onnx
 import onnxruntime as ort
+import pytest
 import sympy
 from onnx import TensorProto, helper, numpy_helper
 from utils import run_onnx
@@ -429,6 +430,21 @@ class TestGraphValidityRegressions(unittest.TestCase):
         )
         optimized = onnxslim.slim(model)
         self.assertEqual([node.op_type for node in optimized.graph.node].count("RandomNormalLike"), 1)
+
+
+@pytest.mark.parametrize("kwarg", ["inputs", "outputs"])
+def test_modification_of_tensor_name_with_colon(kwarg):
+    """A tensor name containing ':' can be given without a dtype, as in TensorFlow exports."""
+    x = helper.make_tensor_value_info("x:0", TensorProto.FLOAT, [1, 3])
+    y = helper.make_tensor_value_info("y:0", TensorProto.FLOAT, [1, 3])
+    nodes = [helper.make_node("Relu", ["x:0"], ["mid:0"]), helper.make_node("Neg", ["mid:0"], ["y:0"])]
+    model = helper.make_model(helper.make_graph(nodes, "g", [x], [y]), opset_imports=[helper.make_opsetid("", 17)])
+    model.ir_version = 9
+    name = {"inputs": "x:0", "outputs": "mid:0"}[kwarg]
+
+    slimmed = onnxslim.slim(model, **{kwarg: [name]})
+
+    assert [value.name for value in getattr(slimmed.graph, kwarg[:-1])] == [name]
 
 
 if __name__ == "__main__":

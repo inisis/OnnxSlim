@@ -2,6 +2,7 @@ import copy
 
 import numpy as np
 import onnx
+import pytest
 from onnx import helper, numpy_helper, TensorProto
 from onnxslim.core import shape_infer
 
@@ -308,3 +309,51 @@ def test_pad_18_uses_unknown_dims_for_symbolic_axes_from_shape():
         numpy_pads[axis] = (2, 3)
         np.testing.assert_array_equal(outputs[0], np.pad(data, numpy_pads))
         np.testing.assert_array_equal(outputs[1], data.reshape(2, 12))
+
+
+def test_squeeze_13_uses_dynamic_axes_length_for_result_rank():
+    import onnxruntime as ort
+
+    graph = helper.make_graph(
+        [helper.make_node("Squeeze", ["input", "axes"], ["output"])],
+        "squeeze_dynamic_axes",
+        [
+            helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 2, 1]),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [1]),
+        ],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=8)
+    inferred = shape_infer(model)
+    assert len(value_info_shape(inferred.graph.output[0])) == 2
+    onnx.checker.check_model(inferred, full_check=True)
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    opts.intra_op_num_threads = 1
+    sess = ort.InferenceSession(inferred.SerializeToString(), opts, providers=["CPUExecutionProvider"])
+    data = np.arange(2, dtype=np.float32).reshape(1, 2, 1)
+    for axis in (0, -1):
+        out, = sess.run(None, {"input": data, "axes": np.array([axis], dtype=np.int64)})
+        np.testing.assert_array_equal(out, np.squeeze(data, axis=axis))
+
+
+@pytest.mark.parametrize(("axes_length", "declared_shape"), [(0, [2]), ("K", ["N"])])
+def test_squeeze_13_preserves_declared_shape_for_empty_or_symbolic_axes_length(
+    axes_length, declared_shape
+):
+    graph = helper.make_graph(
+        [helper.make_node("Squeeze", ["input", "axes"], ["output"])],
+        "squeeze_runtime_axes_with_declared_shape",
+        [
+            helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 2]),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [axes_length]),
+        ],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, declared_shape)],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=8)
+    onnx.checker.check_model(model, full_check=True)
+
+    inferred = shape_infer(model)
+
+    onnx.checker.check_model(inferred, full_check=True)
+    assert value_info_shape(inferred.graph.output[0]) == declared_shape

@@ -820,6 +820,7 @@ def update_outputs_dims(
             for _ in range(len(output_dim_arr)):
                 output.type.tensor_type.shape.dim.add()
         for j, dim in enumerate(output_dim_arr):
-            update_dim(output, dim, j, output_name)
+            if dim is not None:
+                update_dim(output, dim, j, output_name)
 
     return model

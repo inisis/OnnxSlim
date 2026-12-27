@@ -319,6 +319,87 @@ def test_resize_with_runtime_scales_keeps_other_dimensions():
     assert all(isinstance(dim, str) for dim in shape[2:])
 
 
+def split_session(model):
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    options.intra_op_num_threads = options.inter_op_num_threads = 1
+    return ort.InferenceSession(model.SerializeToString(), options, providers=["CPUExecutionProvider"])
+
+
+@pytest.mark.parametrize("opset", [13, 18])
+@pytest.mark.parametrize("transform", [shape_infer, onnxslim.slim])
+def test_split_runtime_sizes_keep_independent_widths(opset, transform):
+    graph = helper.make_graph(
+        [helper.make_node("Split", ["x", "sizes"], ["a", "b"], axis=1)],
+        "runtime_split_sizes",
+        [
+            helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 6]),
+            helper.make_tensor_value_info("sizes", TensorProto.INT64, [2]),
+        ],
+        [helper.make_tensor_value_info(name, TensorProto.FLOAT, ["N", None]) for name in ("a", "b")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=10)
+    inferred = transform(copy.deepcopy(model))
+    onnx.checker.check_model(inferred, full_check=True)
+    assert [out.name for out in inferred.graph.output] == ["a", "b"]
+    (n_a, width_a), (n_b, width_b) = [value_info_shape(out) for out in inferred.graph.output]
+    assert n_a == n_b == "N"
+    assert all(isinstance(w, str) and w != "N" for w in (width_a, width_b))
+    assert not width_a or width_a != width_b
+
+    original, actual = split_session(model), split_session(inferred)
+    data = np.arange(12, dtype=np.float32).reshape(2, 6)
+    for sizes in ([2, 4], [5, 1]):
+        feeds = {"x": data, "sizes": np.array(sizes, dtype=np.int64)}
+        for out, expected in zip(actual.run(None, feeds), original.run(None, feeds)):
+            assert out.dtype == expected.dtype
+            np.testing.assert_array_equal(out, expected)
+
+
+def test_slim_keeps_split_width_dependent_on_runtime_sizes():
+    graph = helper.make_graph(
+        [
+            helper.make_node("Split", ["x", "sizes"], ["a", "b", "c"], axis=-2),
+            helper.make_node("Shape", ["a"], ["shape"]),
+            helper.make_node("Gather", ["shape", "index"], ["width"]),
+            helper.make_node("Identity", ["width"], ["output"]),
+        ],
+        "runtime_split_width",
+        [
+            helper.make_tensor_value_info("x", TensorProto.FLOAT, [2, 6, 3]),
+            helper.make_tensor_value_info("sizes", TensorProto.INT64, [3]),
+        ],
+        [helper.make_tensor_value_info("output", TensorProto.INT64, [])],
+        [numpy_helper.from_array(np.array(1, dtype=np.int64), "index")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=10)
+    result = onnxslim.slim(model)
+    onnx.checker.check_model(result, full_check=True)
+    session = split_session(result)
+    inputs = {i.name for i in session.get_inputs()}
+    for sizes in ([1, 2, 3], [3, 1, 2]):
+        feeds = {"x": np.zeros((2, 6, 3), np.float32), "sizes": np.array(sizes, np.int64)}
+        (width,) = session.run(None, {k: feeds[k] for k in inputs})
+        assert width.shape == () and width.dtype == np.int64
+        assert width.item() == sizes[0]
+
+
+def test_slim_distinguishes_anonymous_width_from_literal_question_mark():
+    graph = helper.make_graph(
+        [helper.make_node("Relu", ["x"], ["y"])],
+        "mixed_dimensions",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", "M", 0])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None, "?", 0])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=10)
+    onnx.checker.check_model(model, full_check=True)
+    result = onnxslim.slim(model)
+    onnx.checker.check_model(result, full_check=True)
+    assert value_info_shape(result.graph.output[0]) == ["N", "?", 0]
+
+
 def test_split_num_outputs_keeps_smaller_last_chunk():
     import onnxruntime as ort
 

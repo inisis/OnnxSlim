@@ -55,8 +55,8 @@ def _slim(model, *args, **kwargs):
         shape_infer,
     )
     from onnxslim.external_data import load_model, materialize_model
+    from onnxslim.third_party.onnx_graphsurgeon.importers.onnx_importer import get_onnx_tensor_shape
     from onnxslim.utils import (
-        TensorInfo,
         check_onnx,
         check_result,
         dump_model_info_to_disk,
@@ -142,7 +142,8 @@ def _slim(model, *args, **kwargs):
     if model_check:
         input_data_dict, raw_onnx_output, model = check_onnx(model, model_check_inputs)
 
-    output_info = {TensorInfo(o).name: TensorInfo(o).shape for o in model.graph.output}
+    # Preserve unnamed dimensions as None, not TensorInfo's display placeholder "?".
+    output_info = {o.name: get_onnx_tensor_shape(o) for o in model.graph.output}
 
     OptimizationSettings.reset(skip_optimizations)
     if OptimizationSettings.enabled():

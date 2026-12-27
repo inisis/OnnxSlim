@@ -360,39 +360,38 @@ class InferenceContext:
         dilations = get_attribute(node, "dilations", [1] * rank)
         strides = get_attribute(node, "strides", [1] * rank)
         effective_kernel_shape = [(k - 1) * d + 1 for k, d in zip(kernel_shape, dilations)]
+        auto_pad = get_attribute(node, "auto_pad", b"NOTSET").decode("utf-8")
         pads = get_attribute(node, "pads")
-        if pads is None:
+        if pads is None or auto_pad == "VALID":
             pads = [0] * (2 * rank)
-            auto_pad = get_attribute(node, "auto_pad", b"NOTSET").decode("utf-8")
-            if auto_pad not in {"VALID", "NOTSET"}:
-                try:
-                    residual = [sympy.Mod(d, s) for d, s in zip(sympy_shape[-rank:], strides)]
-                    total_pads = [
-                        max(0, (k - s) if r == 0 else (k - r))
-                        for k, s, r in zip(effective_kernel_shape, strides, residual)
-                    ]
-                except TypeError:
-                    total_pads = [max(0, (k - s)) for k, s in zip(effective_kernel_shape, strides)]
-            elif auto_pad == "VALID":
-                total_pads = []
-            else:
-                total_pads = [0] * rank
-        else:
-            assert len(pads) == 2 * rank
-            total_pads = [p1 + p2 for p1, p2 in zip(pads[:rank], pads[rank:])]
+        assert len(pads) == 2 * rank
 
         ceil_mode = get_attribute(node, "ceil_mode", 0)
         for i in range(rank):
-            effective_input_size = sympy_shape[-rank + i + (-1 if channels_last else 0)]
-            if len(total_pads) > 0:
-                effective_input_size = effective_input_size + total_pads[i]
-            if ceil_mode:
-                strided_kernel_positions = sympy.ceiling(
-                    (effective_input_size - effective_kernel_shape[i]) / strides[i]
-                )
-            else:
-                strided_kernel_positions = FloorDiv((effective_input_size - effective_kernel_shape[i]), strides[i])
-            sympy_shape[-rank + i + (-1 if channels_last else 0)] = strided_kernel_positions + 1
+            axis = -rank + i + (-1 if channels_last else 0)
+            input_size = sympy_shape[axis]
+            if auto_pad.startswith("SAME"):
+                output_size = sympy.ceiling(input_size / sympy.Integer(strides[i]))
+                # ONNX Runtime pads pooling operators for the undilated kernel, so dilation shrinks the output
+                if node.op_type.endswith("Pool"):
+                    extra = (kernel_shape[i] - 1) * (dilations[i] - 1)
+                    fewer = extra // strides[i]
+                    if ceil_mode or extra % strides[i] == 0:
+                        output_size -= fewer
+                    else:  # it divides truncating toward zero, which matters for inputs smaller than the dilated kernel
+                        output_size = sympy.Max(output_size - fewer - 1, sympy.Min(1, output_size - fewer))
+                sympy_shape[axis] = output_size
+                continue
+            pad_begin, pad_end = pads[i], pads[i + rank]
+            span = input_size + pad_begin + pad_end - effective_kernel_shape[i]
+            if not ceil_mode:
+                sympy_shape[axis] = FloorDiv(span, strides[i]) + 1
+                continue
+            output_size = sympy.ceiling(span / sympy.Integer(strides[i])) + 1
+            # The last window must start inside the input or the leading padding
+            if strides[i] + pad_end > effective_kernel_shape[i]:
+                output_size = sympy.Min(output_size, FloorDiv(input_size + pad_begin - 1, strides[i]) + 1)
+            sympy_shape[axis] = output_size
         return sympy_shape
 
     def compute_matmul_shape(self, node, output_dtype=None):

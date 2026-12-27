@@ -756,6 +756,34 @@ class TestFusionPatterns(unittest.TestCase):
         self.assertTrue(hasattr(matcher, "match"))
         self.assertTrue(hasattr(matcher, "rewrite"))
 
+    def test_rejected_gemm_keeps_initializers_lazy(self):
+        """A bias that cannot broadcast to the flat Gemm must not cause weight reads."""
+        from unittest.mock import patch
+
+        import onnxslim.third_party.onnx_graphsurgeon as gs
+        from onnxslim.third_party.onnx_graphsurgeon.ir.tensor import LazyValues
+
+        graph = helper.make_graph(
+            [
+                helper.make_node("MatMul", ["x", "weight"], ["product"]),
+                helper.make_node("Add", ["product", "bias"], ["y"]),
+            ],
+            "unfusable-gemm",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [2, 3, 4])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [2, 3, 5])],
+            [
+                numpy_helper.from_array(np.ones((4, 5), dtype=np.float32), "weight"),
+                numpy_helper.from_array(np.ones((1, 3, 5), dtype=np.float32), "bias"),
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 14)], ir_version=7)
+        add = gs.import_onnx(model).nodes[-1]
+        matcher = MatMulAddPatternMatcher(1)
+        with patch.object(LazyValues, "load", autospec=True, side_effect=LazyValues.load) as load:
+            self.assertTrue(matcher.match(add))
+            self.assertEqual(matcher.rewrite(opset=14), {})
+            load.assert_not_called()
+
     def test_gemm_3d_pattern(self):
         # Test the MatMulAdd pattern matcher with 3D input
         matcher = MatMulAddPatternMatcher(1)

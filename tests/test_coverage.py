@@ -813,6 +813,30 @@ class TestDumpModelInfo:
         rows = (tmp_path / "split.onnx_model_info.csv").read_text().splitlines()
         assert rows[1:] == ['split,Split,float32,"(1,)"', ',,float32,"(3,)"']
 
+    def test_dump_model_info_unnamed_nodes(self, tmp_path, monkeypatch):
+        """Unnamed nodes keep their own rows, also when a named node looks like a generated key."""
+        graph = helper.make_graph(
+            [
+                helper.make_node("Relu", ["x"], ["a"]),
+                helper.make_node("Neg", ["a"], ["b"]),
+                helper.make_node("Exp", ["b"], ["c"], name="Relu_0"),
+                helper.make_node("Abs", ["c"], ["y"]),
+            ],
+            "unnamed",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [3])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [3])],
+        )
+        model = onnx.shape_inference.infer_shapes(helper.make_model(graph))
+        info = summarize_model(model, "unnamed")
+        monkeypatch.chdir(tmp_path)
+
+        dump_model_info_to_disk(info)
+
+        assert [op.op for op in info.op_info.values()] == ["Relu", "Neg", "Exp", "Abs"]
+        assert [node.name for node in model.graph.node] == ["", "", "Relu_0", ""]
+        rows = (tmp_path / "unnamed_model_info.csv").read_text().splitlines()
+        assert rows[1:] == [',Relu,float32,"(3,)"', ',Neg,float32,"(3,)"', 'Relu_0,Exp,float32,"(3,)"']
+
 
 class TestUpdateOutputsDims:
     """Tests for update_outputs_dims function."""

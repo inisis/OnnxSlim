@@ -448,6 +448,9 @@ class OnnxImporter(BaseImporter):
                     tensor = OnnxImporter.import_tensor(onnx_tensor)
                     if isinstance(subgraph_tensor_map[name], Variable):
                         subgraph_tensor_map[name].dtype = subgraph_tensor_map[name].dtype or tensor.dtype
+                        # An entry without type information leaves the default "tensor_type" behind.
+                        if tensor.dtype is not None:
+                            subgraph_tensor_map[name].type = tensor.type
                         if tensor.shape is not None:
                             if subgraph_tensor_map[name].shape is None:
                                 subgraph_tensor_map[name].shape = tensor.shape

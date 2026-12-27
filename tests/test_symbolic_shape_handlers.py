@@ -43,6 +43,54 @@ def test_flatten_preserves_symbolic_products():
     assert output_shape(model) == ["3*N", "5*H"]
 
 
+@pytest.mark.parametrize("op_type,a,b", [("Max", 2, 3), ("Min", 5, 4)])
+@pytest.mark.parametrize("inputs", [["a", "b", "shape"], ["shape", "a", "b"], ["shape"]])
+def test_symbolic_extrema_use_all_inputs(op_type: str, a: int, b: int, inputs: list) -> None:
+    graph = helper.make_graph(
+        [
+            helper.make_node("Shape", ["input"], ["shape"]),
+            helper.make_node(op_type, inputs, ["bound"]),
+            helper.make_node("ConstantOfShape", ["bound"], ["output"]),
+        ],
+        op_type,
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N"])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [None])],
+        [
+            helper.make_tensor(name, TensorProto.INT64, [1], [value])
+            for name, value in (("a", a), ("b", b))
+            if name in inputs
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+
+    assert output_shape(model) == ["N" if len(inputs) == 1 else f"{op_type}({b}, N)"]
+
+
+@pytest.mark.parametrize("op_type,sign", [("Min", 1), ("Max", -1)])
+@pytest.mark.parametrize("inputs", [["b", "a", "c"], ["a", "b", "c"], ["a", "c", "b"]])
+def test_symbolic_extrema_all_unbounded_inputs(op_type, sign, inputs):
+    k = 2**31
+    # Mirror the subtraction for Max so both output dimensions are positive.
+    diff = ["bound", "offset"] if op_type == "Min" else ["offset", "bound"]
+    graph = helper.make_graph(
+        [
+            helper.make_node(op_type, inputs, ["bound"]),
+            helper.make_node("Sub", diff, ["shape"]),
+            helper.make_node("ConstantOfShape", ["shape"], ["output"]),
+        ],
+        op_type,
+        [],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [None])],
+        [
+            helper.make_tensor(name, TensorProto.INT64, [1], [sign * (k + delta)])
+            for name, delta in (("a", 3), ("b", 2), ("c", 5), ("offset", 0))
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+
+    assert output_shape(model) == [2]
+
+
 def test_space_depth_preserves_symbolic_relations():
     space_to_depth = unary_model("SpaceToDepth", ["N", "C", "H", "W"], blocksize=2)
     depth_to_space = unary_model("DepthToSpace", ["N", "C", "H", "W"], blocksize=2)
@@ -118,6 +166,32 @@ def test_reduce_sum_with_empty_axes():
         )
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
         assert output_shape(model) == expected
+
+
+def test_reduce_sum_with_omitted_axes_placeholder():
+    input_shape = ["N", 3, "H", 5]
+    for attrs, expected in (
+        ({"keepdims": 0}, []),
+        ({}, [1, 1, 1, 1]),
+        ({"noop_with_empty_axes": 1}, input_shape),
+    ):
+        graph = helper.make_graph(
+            [
+                helper.make_node("Flatten", ["X"], ["Z"], axis=2),
+                helper.make_node("ReduceSum", ["X", ""], ["Y"], **attrs),
+            ],
+            "ReduceSum",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, input_shape)],
+            [
+                helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None] * len(expected)),
+                helper.make_tensor_value_info("Z", TensorProto.FLOAT, [None, None]),
+            ],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        onnx.checker.check_model(model, full_check=True)
+        inferred = shape_infer(model)
+        # Falling back to ONNX for the whole graph loses Flatten's symbolic products.
+        assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
 
 
 def test_reshape_allowzero_preserves_literal_zeros():
@@ -346,3 +420,51 @@ def test_pad_18_uses_unknown_dims_for_symbolic_axes_from_shape():
         numpy_pads[axis] = (2, 3)
         np.testing.assert_array_equal(outputs[0], np.pad(data, numpy_pads))
         np.testing.assert_array_equal(outputs[1], data.reshape(2, 12))
+
+
+def test_squeeze_13_uses_dynamic_axes_length_for_result_rank():
+    import onnxruntime as ort
+
+    graph = helper.make_graph(
+        [helper.make_node("Squeeze", ["input", "axes"], ["output"])],
+        "squeeze_dynamic_axes",
+        [
+            helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 2, 1]),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [1]),
+        ],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=8)
+    inferred = shape_infer(model)
+    assert len(value_info_shape(inferred.graph.output[0])) == 2
+    onnx.checker.check_model(inferred, full_check=True)
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    opts.intra_op_num_threads = 1
+    sess = ort.InferenceSession(inferred.SerializeToString(), opts, providers=["CPUExecutionProvider"])
+    data = np.arange(2, dtype=np.float32).reshape(1, 2, 1)
+    for axis in (0, -1):
+        out, = sess.run(None, {"input": data, "axes": np.array([axis], dtype=np.int64)})
+        np.testing.assert_array_equal(out, np.squeeze(data, axis=axis))
+
+
+@pytest.mark.parametrize(("axes_length", "declared_shape"), [(0, [2]), ("K", ["N"])])
+def test_squeeze_13_preserves_declared_shape_for_empty_or_symbolic_axes_length(
+    axes_length, declared_shape
+):
+    graph = helper.make_graph(
+        [helper.make_node("Squeeze", ["input", "axes"], ["output"])],
+        "squeeze_runtime_axes_with_declared_shape",
+        [
+            helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 2]),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [axes_length]),
+        ],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, declared_shape)],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=8)
+    onnx.checker.check_model(model, full_check=True)
+
+    inferred = shape_infer(model)
+
+    onnx.checker.check_model(inferred, full_check=True)
+    assert value_info_shape(inferred.graph.output[0]) == declared_shape

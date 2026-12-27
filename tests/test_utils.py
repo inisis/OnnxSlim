@@ -133,6 +133,44 @@ class TestUtils(unittest.TestCase):
         self.assertEqual(input_data["input1"].dtype, np.float32)
         self.assertEqual(input_data["input2"].dtype, np.float32)
 
+    def test_scalar_and_unknown_rank_inputs(self):
+        """Only an explicitly empty shape denotes a scalar."""
+        model = onnx.ModelProto()
+        model.graph.input.extend(
+            [
+                helper.make_tensor_value_info("scale", TensorProto.FLOAT, []),
+                helper.make_tensor_value_info("index", TensorProto.INT64, []),
+                helper.make_tensor_value_info("unknown", TensorProto.FLOAT, None),
+                helper.make_tensor_value_info("dynamic", TensorProto.FLOAT, ["batch", None, 3]),
+            ]
+        )
+
+        inputs = gen_onnxruntime_input_data(model)
+        for name, dtype in (("scale", np.float32), ("index", np.int64)):
+            with self.subTest(name=name):
+                self.assertIsInstance(inputs[name], np.ndarray)
+                self.assertEqual(inputs[name].shape, ())
+                self.assertEqual(inputs[name].dtype, dtype)
+        self.assertEqual(inputs["unknown"].shape, (1,))
+        self.assertEqual(inputs["dynamic"].shape, (1, 1, 3))
+        self.assertEqual(gen_onnxruntime_input_data(model, ["scale:2,3"])["scale"].shape, (2, 3))
+
+    @pytest.mark.skipif(not is_onnxruntime_available(), reason="ONNX Runtime not available")
+    def test_model_check_scalar_unsqueeze(self):
+        """Unsqueezing a generated scalar along axis zero must produce a vector."""
+        graph = helper.make_graph(
+            [helper.make_node("Unsqueeze", ["x", "axes"], ["y"])],
+            "scalar-input",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1])],
+            [helper.make_tensor("axes", TensorProto.INT64, [1], [0])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8)
+
+        inputs, outputs, _ = check_onnx(model)
+        self.assertEqual(outputs["y"].shape, (1,))
+        np.testing.assert_array_equal(outputs["y"], inputs["x"].reshape(1))
+
     @pytest.mark.skipif(not is_onnxruntime_available(), reason="ONNX Runtime not available")
     def test_model_check_unnamed_dimension(self):
         """The model check gives size 1 to a dimension without dim_value and dim_param."""

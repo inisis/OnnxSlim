@@ -134,15 +134,17 @@ def gen_onnxruntime_input_data(
         name = input_tensor.name
         if name in initializer_names:
             continue
-        shape = []
-        for dim in input_tensor.type.tensor_type.shape.dim:
+        tensor_type = input_tensor.type.tensor_type
+        # An empty shape is a scalar. Only an absent shape needs the unknown-rank fallback.
+        shape = [] if tensor_type.HasField("shape") else [1]
+        for dim in tensor_type.shape.dim:
             if dim.HasField("dim_param"):
                 shape.append(dim.dim_param)
             elif dim.HasField("dim_value"):
                 shape.append(dim.dim_value)
             else:
                 shape.append(None)
-        dtype = onnx_dtype_to_numpy(input_tensor.type.tensor_type.elem_type)
+        dtype = onnx_dtype_to_numpy(tensor_type.elem_type)
 
         input_info[name] = {"shape": shape, "dtype": dtype}
 
@@ -171,12 +173,11 @@ def gen_onnxruntime_input_data(
             input_data_dict[name] = info["data"]
         else:
             shapes = [shape if (isinstance(shape, int) and shape != -1) else 1 for shape in info["shape"]]
-            shapes = shapes or [1]
             dtype = info["dtype"]
             if dtype in [np.int32, np.int64]:
                 random_data = np.random.randint(10, size=shapes).astype(dtype)
             else:
-                random_data = np.random.rand(*shapes).astype(dtype)
+                random_data = np.random.random(size=shapes).astype(dtype)
             input_data_dict[name] = random_data
 
     return input_data_dict

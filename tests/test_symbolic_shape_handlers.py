@@ -2,10 +2,12 @@ import copy
 
 import numpy as np
 import onnx
+import onnxslim
 import pytest
 import sympy
 from onnx import helper, numpy_helper, TensorProto
 from onnxslim.core import shape_infer
+from packaging import version
 
 
 def value_info_shape(value_info):
@@ -211,6 +213,110 @@ def test_reshape_allowzero_preserves_literal_zeros():
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 14)])
         assert onnx_output_shape(model) == expected
         assert output_shape(model) == expected
+
+
+def test_resize_with_axes_keeps_other_dimensions():
+    import onnxruntime as ort
+
+    for attrs, name, values, expected in (
+        ({"axes": [2, 3]}, "sizes", np.array([16, 5], dtype=np.int64), ["N", 3, 16, 5]),
+        ({"axes": [-1, 2]}, "sizes", np.array([5, 16], dtype=np.int64), ["N", 3, 16, 5]),
+        ({"axes": [3, 2]}, "scales", np.array([2.0, 0.5], dtype=np.float32), ["N", 3, 4, 20]),
+        (
+            {"axes": [2, 3], "keep_aspect_ratio_policy": "not_larger"},
+            "sizes",
+            np.array([16, 5], dtype=np.int64),
+            ["N", 3, 4, 5],
+        ),
+        (
+            {"axes": [2, 3], "keep_aspect_ratio_policy": "not_smaller"},
+            "sizes",
+            np.array([16, 5], dtype=np.int64),
+            ["N", 3, 16, 20],
+        ),
+    ):
+        inputs = ["input", "", "scales"] if name == "scales" else ["input", "", "", "sizes"]
+        graph = helper.make_graph(
+            [helper.make_node("Resize", inputs, ["output"], **attrs)],
+            "Resize",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["N", 3, 8, 10])],
+            [helper.make_tensor_value_info("output", TensorProto.FLOAT, None)],
+            [numpy_helper.from_array(values, name)],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=10)
+        runtime_model = copy.deepcopy(model)
+        if version.parse(ort.__version__) < version.parse("1.27"):
+            # Older ONNX Runtime versions crash on negative axes.
+            axes = next(attr for attr in runtime_model.graph.node[0].attribute if attr.name == "axes")
+            axes.ints[:] = [axis % 4 for axis in axes.ints]
+        sess = ort.InferenceSession(runtime_model.SerializeToString(), providers=["CPUExecutionProvider"])
+        (actual,) = sess.run(None, {"input": np.zeros((2, 3, 8, 10), dtype=np.float32)})
+        assert list(actual.shape) == [2, *expected[1:]]
+        assert output_shape(model) == expected
+
+
+def resize_model(input_shape, resize_inputs, nodes=(), initializers=(), sizes_shape=None, **attrs):
+    graph = helper.make_graph(
+        [
+            *nodes,
+            helper.make_node("Resize", ["input", "", *resize_inputs], ["output"], **attrs),
+            helper.make_node("Shape", ["output"], ["output_shape"]),
+        ],
+        "Resize",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, input_shape)]
+        + ([] if sizes_shape is None else [helper.make_tensor_value_info("sizes", TensorProto.INT64, sizes_shape)]),
+        [
+            helper.make_tensor_value_info("output", TensorProto.FLOAT, None),
+            helper.make_tensor_value_info("output_shape", TensorProto.INT64, [len(input_shape)]),
+        ],
+        [numpy_helper.from_array(value, name) for name, value in initializers],
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=10)
+
+
+def test_resize_with_empty_scales_and_runtime_sizes():
+    import onnxruntime as ort
+
+    empty_scales = [("scales", np.array([], dtype=np.float32))]
+    for attrs, sizes, kept in (
+        ({}, [2, 3, 16, 5], []),
+        ({"axes": [2, 3]}, [16, 5], [2, 3]),
+        ({"axes": [2, 3], "keep_aspect_ratio_policy": "not_larger"}, [16, 5], [2, 3]),
+    ):
+        model = resize_model([2, 3, 8, 10], ["scales", "sizes"], (), empty_scales, [len(sizes)], **attrs)
+        shape = output_shape(model)
+        assert len(shape) == 4
+        # Dimensions that Resize does not touch are kept, the others are unknown.
+        assert shape[: len(kept)] == kept
+        assert all(isinstance(dim, str) for dim in shape[len(kept) :])
+
+        feeds = {"input": np.zeros((2, 3, 8, 10), dtype=np.float32), "sizes": np.array(sizes, dtype=np.int64)}
+        results = [
+            ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"]).run(None, feeds)
+            for m in (model, onnxslim.slim(copy.deepcopy(model)))
+        ]
+        for expected, actual in zip(*results):
+            np.testing.assert_array_equal(actual, expected)
+
+
+def test_resize_with_symbolic_sizes():
+    nodes = [
+        helper.make_node("Shape", ["input"], ["input_shape"]),
+        helper.make_node("Mul", ["input_shape", "factors"], ["sizes"]),
+    ]
+    factors = [("factors", np.array([1, 1, 2, 3], dtype=np.int64))]
+    model = resize_model(["N", 3, "H", 10], ["", "sizes"], nodes, factors)
+
+    assert output_shape(model) == ["N", 3, "2*H", 30]
+
+
+def test_resize_with_runtime_scales_keeps_other_dimensions():
+    model = resize_model(["N", 3, 8, 10], ["scales"], axes=[2, 3])
+    model.graph.input.append(helper.make_tensor_value_info("scales", TensorProto.FLOAT, [2]))
+
+    shape = output_shape(model)
+    assert shape[:2] == ["N", 3]
+    assert all(isinstance(dim, str) for dim in shape[2:])
 
 
 def test_split_num_outputs_keeps_smaller_last_chunk():

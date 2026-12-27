@@ -9,7 +9,7 @@ from onnx import helper
 
 from ...base import ShapeHandler
 from ...registry import register_shape_handler
-from ...utils import get_opset, get_shape_from_sympy_shape
+from ...utils import get_attribute, get_opset, get_shape_from_sympy_shape, handle_negative_axis, is_literal
 
 
 class ResizeHandler(ShapeHandler):
@@ -26,6 +26,21 @@ class ResizeHandler(ShapeHandler):
             # before flooring, as ONNX Runtime does (e.g. 27 * float32(14 / 27)).
             return sympy.Integer(int(np.floor(np.float32(dimension) * np.float32(scale))))
         return sympy.floor(dimension * scale)
+
+    @staticmethod
+    def _target_sizes(node, ctx, input_sympy_shape, axes, sizes):
+        policy = get_attribute(node, "keep_aspect_ratio_policy", b"stretch")
+        policy = policy.decode("utf-8") if isinstance(policy, bytes) else policy
+        if policy == "stretch":
+            return [sympy.simplify(round(s)) if is_literal(s) else s for s in sizes]
+
+        # The other policies resize every axis by one common scale.
+        dims = [input_sympy_shape[axis] for axis in axes]
+        if not all(is_literal(d) for d in [*dims, *sizes]):
+            return [ctx.new_symbolic_dim_from_output(node, 0, axis) for axis in axes]
+        ratios = [np.float32(s) / np.float32(d) for s, d in zip(sizes, dims)]
+        scale = min(ratios) if policy == "not_larger" else max(ratios)
+        return [sympy.Integer(int(np.floor(scale * np.float32(d) + np.float32(0.5)))) for d in dims]
 
     def infer_shape(self, node, ctx) -> None:
         vi = ctx.known_vi_[node.output[0]]
@@ -45,14 +60,22 @@ class ResizeHandler(ShapeHandler):
         else:
             scales = ctx.try_get_value(node, 2)
             sizes = ctx.try_get_value(node, 3)
-            if sizes is not None:
-                new_sympy_shape = [sympy.simplify(round(s)) for s in sizes]
-                ctx.update_computed_dims(new_sympy_shape)
-            elif scales is not None:
-                new_sympy_shape = [self._scale_dimension(d, scale) for d, scale in zip(input_sympy_shape, scales)]
-                ctx.update_computed_dims(new_sympy_shape)
+            rank = len(input_sympy_shape)
+            # Since opset 18, sizes and scales only cover the dimensions listed in axes.
+            axes = get_attribute(node, "axes")
+            axes = list(range(rank)) if axes is None else [handle_negative_axis(a, rank) for a in axes]
+            # An empty tensor means that the input is not used, like an omitted one.
+            if sizes is not None and len(sizes) > 0:
+                new_dims = self._target_sizes(node, ctx, input_sympy_shape, axes, sizes)
+            elif scales is not None and len(scales) > 0:
+                new_dims = [self._scale_dimension(input_sympy_shape[a], s) for a, s in zip(axes, scales)]
             else:
-                new_sympy_shape = ctx.new_symbolic_shape(ctx.get_shape_rank(node, 0), node)
+                new_dims = [ctx.new_symbolic_dim_from_output(node, 0, axis) for axis in axes]
+
+            new_sympy_shape = list(input_sympy_shape)
+            for axis, dim in zip(axes, new_dims):
+                new_sympy_shape[axis] = dim
+            ctx.update_computed_dims(new_sympy_shape)
 
             vi.CopyFrom(
                 helper.make_tensor_value_info(

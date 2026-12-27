@@ -373,6 +373,50 @@ class TestCoreFunctions:
 
         assert fp32_model is not None
 
+    def test_convert_data_format_fp32_converts_subgraphs(self):
+        """The bodies of If and Loop are converted together with the main graph."""
+
+        def info(name, dtype=TensorProto.FLOAT16, shape=(3,)):
+            return helper.make_tensor_value_info(name, dtype, shape)
+
+        # x + 1 + i in iteration i, and the constant 5 in the other branch
+        one = numpy_helper.from_array(np.ones(3, dtype=np.float16), "one")
+        five = numpy_helper.from_array(np.full(3, 5, dtype=np.float16))
+        body = helper.make_graph(
+            [
+                helper.make_node("Identity", ["cond_in"], ["cond_out"]),
+                helper.make_node("Cast", ["i"], ["step"], to=TensorProto.FLOAT16),
+                helper.make_node("Add", ["state", "one"], ["next"]),
+                helper.make_node("Add", ["next", "step"], ["state_out"]),
+            ],
+            "body",
+            [info("i", TensorProto.INT64, ()), info("cond_in", TensorProto.BOOL, ()), info("state")],
+            [info("cond_out", TensorProto.BOOL, ()), info("state_out")],
+            [one],
+        )
+        then_branch = helper.make_graph(
+            [helper.make_node("Loop", ["trip", "", "x"], ["t"], body=body)], "then", [], [info("t")]
+        )
+        else_branch = helper.make_graph([helper.make_node("Constant", [], ["e"], value=five)], "else", [], [info("e")])
+        graph = helper.make_graph(
+            [helper.make_node("If", ["cond"], ["y"], then_branch=then_branch, else_branch=else_branch)],
+            "if-loop-fp16",
+            [info("x"), info("cond", TensorProto.BOOL, ())],
+            [info("y")],
+            [numpy_helper.from_array(np.array(2, dtype=np.int64), "trip")],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        model.ir_version = 7
+
+        slimmed = slim(model, dtype="fp32")
+
+        session = ort.InferenceSession(slimmed.SerializeToString(), providers=["CPUExecutionProvider"])
+        x = np.array([0.5, -1.5, 2.0], dtype=np.float32)
+        for cond, expected in ((True, x + 3), (False, np.full(3, 5))):
+            output = session.run(None, {"x": x, "cond": np.array(cond)})[0]
+            assert output.dtype == np.float32
+            np.testing.assert_array_equal(output, expected)
+
     def test_convert_data_format_fp32_keeps_cast_to_int(self):
         """A Cast to an integer type truncates and must survive the fp32 conversion."""
         graph = helper.make_graph(

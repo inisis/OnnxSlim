@@ -6,6 +6,7 @@ import onnxslim
 import pytest
 from onnx import helper, numpy_helper, TensorProto
 from onnxslim.core import shape_infer
+from packaging import version
 
 
 def value_info_shape(value_info):
@@ -242,7 +243,12 @@ def test_resize_with_axes_keeps_other_dimensions():
             [numpy_helper.from_array(values, name)],
         )
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=10)
-        sess = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+        runtime_model = copy.deepcopy(model)
+        if version.parse(ort.__version__) < version.parse("1.27"):
+            # Older ONNX Runtime versions crash on negative axes.
+            axes = next(attr for attr in runtime_model.graph.node[0].attribute if attr.name == "axes")
+            axes.ints[:] = [axis % 4 for axis in axes.ints]
+        sess = ort.InferenceSession(runtime_model.SerializeToString(), providers=["CPUExecutionProvider"])
         (actual,) = sess.run(None, {"input": np.zeros((2, 3, 8, 10), dtype=np.float32)})
         assert list(actual.shape) == [2, *expected[1:]]
         assert output_shape(model) == expected

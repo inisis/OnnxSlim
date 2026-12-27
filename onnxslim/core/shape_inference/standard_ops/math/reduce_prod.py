@@ -14,6 +14,7 @@ from ...utils import (
     get_opset,
     get_shape_from_sympy_shape,
     handle_negative_axis,
+    is_literal,
     sympy_reduce_product,
 )
 
@@ -41,10 +42,8 @@ class ReduceProdHandler(ShapeHandler):
         else:
             axes = []
 
-        if axes is None:
-            # The axes are only known at runtime, so only the rank can be kept.
-            if keep_dims:
-                self._set_output_shape(node, ctx, get_shape_from_sympy_shape(ctx.new_symbolic_shape(rank, node)))
+        if axes is None or not all(is_literal(axis) for axis in axes):
+            self._infer_shape_with_runtime_axes(node, ctx, rank, keep_dims)
             return
 
         axes = {handle_negative_axis(int(axis), rank) for axis in axes}
@@ -65,6 +64,29 @@ class ReduceProdHandler(ShapeHandler):
             if data is not None:
                 product = sympy_reduce_product(data)
                 ctx.sympy_data_[node.output[0]] = [product] if output_shape else product
+
+    def _infer_shape_with_runtime_axes(self, node, ctx, rank, keep_dims):
+        """Infer the output rank when the reduced axes themselves are unknown."""
+        output_rank = rank if keep_dims else None
+        if not keep_dims:
+            axes_shape = ctx.try_get_shape(node, 1)
+            if axes_shape and len(axes_shape) == 1 and type(axes_shape[0]) is int and 0 < axes_shape[0] <= rank:
+                output_rank = rank - axes_shape[0]
+
+        if output_rank is not None:
+            output_shape = get_shape_from_sympy_shape(ctx.new_symbolic_shape(output_rank, node))
+            self._set_output_shape(node, ctx, output_shape)
+            return
+
+        # Native inference may return a type without shape, replacing the declared
+        # graph output in known_vi_. Preserve its shape instead of losing it.
+        tensor_type = ctx.known_vi_[node.output[0]].type.tensor_type
+        if not tensor_type.HasField("shape"):
+            for output in ctx.out_mp_.graph.output:
+                if output.name == node.output[0]:
+                    if output.type.tensor_type.HasField("shape"):
+                        tensor_type.shape.CopyFrom(output.type.tensor_type.shape)
+                    break
 
     @staticmethod
     def _set_output_shape(node, ctx, output_shape):

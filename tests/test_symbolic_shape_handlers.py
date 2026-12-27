@@ -194,14 +194,14 @@ def test_reduce_sum_with_omitted_axes_placeholder():
         assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
 
 
-def reduce_prod_model(inputs, output_rank, axes_input=None, opset=18, **attrs):
+def reduce_prod_model(inputs, output_shape, axes_input=None, axes_length=2, opset=18, **attrs):
     """Build a ReduceProd model whose Flatten branch only stays symbolic without a whole-graph fallback."""
     graph_inputs = [helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H", 5])]
     initializers = []
     if axes_input is not None:
         initializers.append(numpy_helper.from_array(np.array(axes_input, dtype=np.int64), "axes"))
     elif "axes" in inputs:
-        graph_inputs.append(helper.make_tensor_value_info("axes", TensorProto.INT64, [2]))
+        graph_inputs.append(helper.make_tensor_value_info("axes", TensorProto.INT64, [axes_length]))
     graph = helper.make_graph(
         [
             helper.make_node("Flatten", ["X"], ["Z"], axis=2),
@@ -210,13 +210,15 @@ def reduce_prod_model(inputs, output_rank, axes_input=None, opset=18, **attrs):
         "ReduceProd",
         graph_inputs,
         [
-            helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None] * output_rank),
+            helper.make_tensor_value_info("Y", TensorProto.FLOAT, output_shape),
             helper.make_tensor_value_info("Z", TensorProto.FLOAT, [None, None]),
         ],
         initializers,
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
-    onnx.checker.check_model(model, full_check=True)
+    if output_shape is not None:
+        # The checker requires a shape on every graph output.
+        onnx.checker.check_model(model, full_check=True)
     return model
 
 
@@ -233,7 +235,7 @@ def reduce_prod_model(inputs, output_rank, axes_input=None, opset=18, **attrs):
     ],
 )
 def test_reduce_prod_with_constant_axes_input(axes, attrs, expected):
-    model = reduce_prod_model(["X", "axes"], len(expected), axes_input=axes, **attrs)
+    model = reduce_prod_model(["X", "axes"], [None] * len(expected), axes_input=axes, **attrs)
 
     inferred = shape_infer(model)
     assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
@@ -249,17 +251,63 @@ def test_reduce_prod_with_constant_axes_input(axes, attrs, expected):
     ],
 )
 def test_reduce_prod_with_omitted_axes(inputs, attrs, expected):
-    model = reduce_prod_model(inputs, len(expected), **attrs)
+    model = reduce_prod_model(inputs, [None] * len(expected), **attrs)
 
     inferred = shape_infer(model)
     assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
 
 
-def test_reduce_prod_with_runtime_axes_keeps_rank():
-    model = reduce_prod_model(["X", "axes"], 4)
+@pytest.mark.parametrize(
+    "axes_length,keepdims,rank", [(2, 1, 4), ("K", 1, 4), (0, 1, 4), (1, 0, 3), (2, 0, 2), (4, 0, 0)]
+)
+def test_reduce_prod_with_runtime_axes_infers_rank(axes_length, keepdims, rank):
+    model = reduce_prod_model(["X", "axes"], None, axes_length=axes_length, keepdims=keepdims)
+
+    inferred = shape_infer(model)
+    onnx.checker.check_model(inferred, full_check=True)
+    reduced, flattened = inferred.graph.output
+    dims = value_info_shape(reduced)
+    assert len(dims) == rank and all(isinstance(dim, str) and dim for dim in dims)
+    assert len(set(dims)) == rank
+    assert value_info_shape(flattened) == ["3*N", "5*H"]
+
+
+@pytest.mark.parametrize("axes_length", [0, "K"])
+def test_reduce_prod_with_runtime_axes_keeps_declared_shape(axes_length):
+    # The output rank depends on the number of axes, so only the declared shape is known.
+    declared = ["N", "H"] if axes_length else []
+    model = reduce_prod_model(["X", "axes"], declared, axes_length=axes_length, keepdims=0)
+
+    reduced, flattened = shape_infer(model).graph.output
+    assert reduced.type.tensor_type.HasField("shape")
+    assert value_info_shape(reduced) == declared
+    assert value_info_shape(flattened) == ["3*N", "5*H"]
+
+
+@pytest.mark.parametrize("keepdims,rank", [(1, 4), (0, 3)])
+def test_reduce_prod_with_symbolic_axes_from_shape(keepdims, rank):
+    # The axes value is tracked here, but as the symbol "A" instead of a number.
+    graph = helper.make_graph(
+        [
+            helper.make_node("Flatten", ["X"], ["Z"], axis=2),
+            helper.make_node("Shape", ["axis_selector"], ["axes"]),
+            helper.make_node("ReduceProd", ["X", "axes"], ["Y"], keepdims=keepdims),
+        ],
+        "ReduceProd",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H", 5]),
+            helper.make_tensor_value_info("axis_selector", TensorProto.FLOAT, ["A"]),
+        ],
+        [
+            helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None] * rank),
+            helper.make_tensor_value_info("Z", TensorProto.FLOAT, [None, None]),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    onnx.checker.check_model(model, full_check=True)
 
     reduced, flattened = (value_info_shape(out) for out in shape_infer(model).graph.output)
-    assert len(reduced) == 4 and all(isinstance(dim, str) and dim for dim in reduced)
+    assert len(reduced) == rank and all(isinstance(dim, str) and dim for dim in reduced)
     assert flattened == ["3*N", "5*H"]
 
 
@@ -272,7 +320,7 @@ def test_reduce_prod_with_runtime_axes_keeps_rank():
     ],
 )
 def test_reduce_prod_with_axes_attribute(attrs, expected):
-    model = reduce_prod_model(["X"], len(expected), opset=13, **attrs)
+    model = reduce_prod_model(["X"], [None] * len(expected), opset=13, **attrs)
 
     inferred = shape_infer(model)
     assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]

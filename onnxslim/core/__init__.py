@@ -58,7 +58,7 @@ def output_modification(model: onnx.ModelProto, outputs: str) -> onnx.ModelProto
     graph.outputs.clear()
     tensors = graph.tensors()
     for output in outputs:
-        values = output.rsplit(":", 1)
+        values = [output] if output in tensors else output.rsplit(":", 1)
         if len(values) == 1:
             key = values[0]
             if key not in tensors.keys():
@@ -94,7 +94,7 @@ def input_modification(model: onnx.ModelProto, inputs: str) -> onnx.ModelProto:
     graph.inputs.clear()
     tensors = graph.tensors()
     for input in inputs:
-        values = input.rsplit(":", 1)
+        values = [input] if input in tensors else input.rsplit(":", 1)
         if len(values) == 1:
             key = values[0]
             if key not in tensors.keys():

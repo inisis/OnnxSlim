@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 import onnx
 import onnxruntime as ort
+import pytest
 import sympy
 from onnx import TensorProto, helper, numpy_helper
 from utils import run_onnx
@@ -429,6 +430,33 @@ class TestGraphValidityRegressions(unittest.TestCase):
         )
         optimized = onnxslim.slim(model)
         self.assertEqual([node.op_type for node in optimized.graph.node].count("RandomNormalLike"), 1)
+
+
+@pytest.mark.parametrize(
+    ("argument", "name", "dtype"),
+    [
+        ("t:0", "t:0", TensorProto.FLOAT),
+        ("t:0:fp32", "t:0", TensorProto.FLOAT),
+        ("t:0:fp16", "t:0", TensorProto.FLOAT16),
+        ("t:fp16", "t:fp16", TensorProto.FLOAT),
+        ("t:fp16:int32", "t:fp16", TensorProto.INT32),
+    ],
+)
+@pytest.mark.parametrize("kwarg", ["inputs", "outputs"])
+def test_modification_of_tensor_name_with_colon(kwarg, argument, name, dtype):
+    """A tensor name containing ':' works with and without a dtype, and an exact name takes precedence."""
+    names = ["t", "t:0", "t:fp16"]
+    x = [helper.make_tensor_value_info(n if kwarg == "inputs" else f"x_{n}", TensorProto.FLOAT, [1, 3]) for n in names]
+    y = [helper.make_tensor_value_info(n if kwarg == "outputs" else f"y_{n}", TensorProto.FLOAT, [1, 3]) for n in names]
+    nodes = [helper.make_node("Neg", [i.name], [o.name]) for i, o in zip(x, y)]
+    model = helper.make_model(helper.make_graph(nodes, "g", x, y), opset_imports=[helper.make_opsetid("", 17)])
+    model.ir_version = 9
+    others = [n for n in names if n != name]
+
+    slimmed = onnxslim.slim(model, no_shape_infer=True, **{kwarg: [argument, *others]})
+
+    values = {value.name: value.type.tensor_type.elem_type for value in getattr(slimmed.graph, kwarg[:-1])}
+    assert values == {name: dtype, **dict.fromkeys(others, TensorProto.FLOAT)}
 
 
 if __name__ == "__main__":

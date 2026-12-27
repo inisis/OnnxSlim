@@ -100,13 +100,13 @@ class ModificationArguments:
     inputs: Optional[List[str]] = field(
         default=None,
         metadata={
-            "help": "input of the model, INPUT_NAME:DTYPE, e.g. y:fp32 or y1:fp32 y2:fp32. If dtype is not specified, the dtype of the input will be the same as the original model if it has dtype, otherwise it will be fp32, available dtype: fp16, fp32, int32"
+            "help": "input of the model, INPUT_NAME:DTYPE, e.g. y:fp32 or y1:fp32 y2:fp32. If dtype is not specified, the dtype of the input will be the same as the original model if it has dtype, otherwise it will be fp32, available dtype: fp16, fp32, int32. If the graph has a tensor with exactly this name, e.g. x:0 or y:fp32, the argument is used as the name without a dtype"
         },
     )
     outputs: Optional[List[str]] = field(
         default=None,
         metadata={
-            "help": "output of the model, OUTPUT_NAME:DTYPE, e.g. y:fp32 or y1:fp32 y2:fp32. If dtype is not specified, the dtype of the output will be the same as the original model if it has dtype, otherwise it will be fp32, available dtype: fp16, fp32, int32"
+            "help": "output of the model, OUTPUT_NAME:DTYPE, e.g. y:fp32 or y1:fp32 y2:fp32. If dtype is not specified, the dtype of the output will be the same as the original model if it has dtype, otherwise it will be fp32, available dtype: fp16, fp32, int32. If the graph has a tensor with exactly this name, e.g. x:0 or y:fp32, the argument is used as the name without a dtype"
         },
     )
     dtype: Optional[str] = field(

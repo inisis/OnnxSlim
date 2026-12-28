@@ -13,6 +13,7 @@ from onnxslim.third_party.onnx_graphsurgeon.ir.graph import Graph
 logger = logging.getLogger("onnxslim")
 
 from .dead_node_elimination import dead_node_elimination
+from .runtime_dependent_shapes import forget_runtime_dependent_shapes
 from .subexpression_elimination import subexpression_elimination
 from .weight_tying import tie_weights
 

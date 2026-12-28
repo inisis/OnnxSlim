@@ -2,6 +2,7 @@ import numpy as np
 import onnx
 import pytest
 
+import onnxslim
 import onnxslim.third_party.onnx_graphsurgeon as gs
 
 
@@ -482,6 +483,76 @@ def test_merge_after_folding_pad_vector_without_onnxruntime(monkeypatch):
     onnx.checker.check_model(helper.make_model(merged, opset_imports=[helper.make_opsetid("", 17)]))
     pads = next(t for t in merged.initializer if t.name == "pads")
     np.testing.assert_array_equal(numpy_helper.to_array(pads), [0, 0, 1, 0, 0, 0])
+
+
+def _flatten_after_pool(in_branch, **pool):
+    """Build a dynamic-batch pooling model whose flatten size is read from the pooled tensor."""
+    flatten = [
+        onnx.helper.make_node("Shape", ["pooled"], ["shape"]),
+        onnx.helper.make_node("Slice", ["shape", "one", "four"], ["rest"]),
+        onnx.helper.make_node("ReduceProd", ["rest"], ["features"], keepdims=1),
+        onnx.helper.make_node("Concat", ["unset", "features"], ["target"], axis=0),
+        onnx.helper.make_node("Reshape", ["relu", "target"], ["flat"]),
+    ]
+    inputs = [onnx.helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, ["N", 3, 5, 5])]
+    if in_branch:
+        inputs.append(onnx.helper.make_tensor_value_info("condition", onnx.TensorProto.BOOL, []))
+        flat = onnx.helper.make_tensor_value_info("flat", onnx.TensorProto.FLOAT, None)
+        branch = onnx.helper.make_graph(flatten, "branch", [], [flat])
+        flatten = [onnx.helper.make_node("If", ["condition"], ["y"], then_branch=branch, else_branch=branch)]
+    else:
+        flatten[-1].output[0] = "y"
+    graph = onnx.helper.make_graph(
+        [
+            onnx.helper.make_node("MaxPool", ["x"], ["pooled"], ceil_mode=1, **pool),
+            onnx.helper.make_node("Relu", ["pooled"], ["relu"]),
+            *flatten,
+        ],
+        "flatten-after-pool",
+        inputs,
+        [onnx.helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, ["N", "features"])],
+        [
+            onnx.numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+            for name, value in (("one", 1), ("four", 4), ("unset", -1))
+        ],
+    )
+    return onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid("", 18)], ir_version=8)
+
+
+@pytest.mark.parametrize("stored_size, in_branch", [(3, False), (4, False), (4, True)])
+def test_slim_does_not_fold_stored_sizes_that_depend_on_the_runtime(stored_size, in_branch):
+    """ONNX and older ONNX Runtime versions return 4x4 here, newer ones 3x3. The model may store either."""
+    ort = pytest.importorskip("onnxruntime")
+    model = _flatten_after_pool(in_branch, kernel_shape=[2, 2], strides=[2, 2], pads=[1, 1, 1, 1])
+    model.graph.value_info.extend(
+        onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, ["N", 3, stored_size, stored_size])
+        for name in ("pooled", "relu")
+    )
+    before = model.SerializeToString()
+    feeds = {"x": np.arange(150, dtype=np.float32).reshape(2, 3, 5, 5)}
+    if in_branch:
+        feeds["condition"] = np.array(True)
+
+    slimmed = onnxslim.slim(model)
+
+    assert model.SerializeToString() == before
+    original_session, slimmed_session = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"]) for m in (model, slimmed)
+    )
+    np.testing.assert_array_equal(slimmed_session.run(None, feeds)[0], original_session.run(None, feeds)[0])
+    slimmed_graph = slimmed.graph.node[-1].attribute[0].g if in_branch else slimmed.graph
+    assert "Shape" in [node.op_type for node in slimmed_graph.node]
+
+
+def test_slim_still_folds_stored_ceil_mode_sizes_every_runtime_agrees_on():
+    model = _flatten_after_pool(False, kernel_shape=[2, 2], strides=[2, 2])
+    model.graph.value_info.append(
+        onnx.helper.make_tensor_value_info("pooled", onnx.TensorProto.FLOAT, ["N", 3, 3, 3])
+    )
+
+    slimmed = onnxslim.slim(model)
+
+    assert [node.op_type for node in slimmed.graph.node] == ["MaxPool", "Relu", "Reshape"]
 
 
 if __name__ == "__main__":

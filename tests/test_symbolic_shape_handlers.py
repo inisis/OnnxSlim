@@ -679,6 +679,46 @@ def test_symbolic_pool_shape_matches_onnxruntime(op_type, attrs, width, expected
     assert real == expected
 
 
+@pytest.mark.parametrize("op_type", ["MaxPool", "AveragePool", "LpPool"])
+def test_slim_keeps_flatten_after_ceil_mode_pool_with_known_size(op_type):
+    """The last window may not start in the end padding, also when the height and width are known."""
+    # ONNX Runtime before 1.21 counts that window
+    ort = pytest.importorskip("onnxruntime", minversion="1.21")
+
+    pool = {"kernel_shape": [2, 2], "strides": [2, 2], "pads": [1, 1, 1, 1], "ceil_mode": 1}
+    model = helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node(op_type, ["x"], ["pooled"], **pool),
+                helper.make_node("Shape", ["pooled"], ["shape"]),
+                helper.make_node("Slice", ["shape", "zero", "one"], ["batch"]),
+                helper.make_node("Slice", ["shape", "one", "four"], ["rest"]),
+                helper.make_node("ReduceProd", ["rest"], ["features"], keepdims=1),
+                helper.make_node("Concat", ["batch", "features"], ["target"], axis=0),
+                helper.make_node("Reshape", ["pooled", "target"], ["y"]),
+            ],
+            "flatten-after-pool",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 3, 5, 5])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, ["N", "features"])],
+            [
+                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+                for name, value in (("zero", 0), ("one", 1), ("four", 4))
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+    )
+    model.ir_version = 8
+    feeds = {"x": np.arange(150, dtype=np.float32).reshape(2, 3, 5, 5)}
+
+    expected, actual = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"]).run(None, feeds)[0]
+        for m in (model, onnxslim.slim(copy.deepcopy(model)))
+    )
+
+    assert expected.shape == (2, 27)
+    np.testing.assert_allclose(actual, expected)
+
+
 def test_pad_18_applies_pads_in_explicit_axis_order():
     import onnxruntime as ort
 

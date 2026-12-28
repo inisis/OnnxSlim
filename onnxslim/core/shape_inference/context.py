@@ -347,7 +347,9 @@ class InferenceContext:
         spatial_shape = sympy_shape[-rank - 1 : -1] if channels_last else sympy_shape[-rank:]
         is_symbolic_dims = [not is_literal(i) for i in spatial_shape]
 
-        if not any(is_symbolic_dims):
+        ceil_mode = get_attribute(node, "ceil_mode", 0)
+        # ONNX shape inference also counts a last window that starts in the end padding, so ceil_mode is computed below
+        if not any(is_symbolic_dims) and not ceil_mode:
             shape = get_shape_from_value_info(self.known_vi_[node.output[0]])
             if len(shape) > 0:
                 assert len(sympy_shape) == len(shape)
@@ -366,7 +368,6 @@ class InferenceContext:
             pads = [0] * (2 * rank)
         assert len(pads) == 2 * rank
 
-        ceil_mode = get_attribute(node, "ceil_mode", 0)
         for i in range(rank):
             axis = -rank + i + (-1 if channels_last else 0)
             input_size = sympy_shape[axis]

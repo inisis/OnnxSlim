@@ -68,6 +68,42 @@ class NodeIDAdder:
             del node.id
 
 
+def _fold_integer_vectors(graph):
+    """Fold small int64 shape vectors when ONNX Runtime is unavailable."""
+    folded = {}
+    limit = 1024
+
+    def vector(tensor):
+        if not isinstance(tensor, Constant):
+            return folded.get(tensor.name)
+        # Check metadata before loading lazy weights.
+        shape = tensor.shape
+        if tensor.dtype != np.int64 or shape is None or len(shape) != 1 or not 0 <= shape[0] <= limit:
+            return None
+        return tensor.values
+
+    for node in graph.nodes:
+        if node.domain not in (None, "") or len(node.outputs) != 1:
+            continue
+        if node.op == "ConstantOfShape" and len(node.inputs) == 1:
+            fill = node.attrs.get("value")
+            if not isinstance(fill, Constant) or fill.dtype != np.int64 or tuple(fill.shape) != (1,):
+                continue
+            shape = vector(node.inputs[0])
+            if shape is None or shape.size != 1 or not 0 <= shape[0] <= limit:
+                continue
+            value = np.full(int(shape[0]), fill.values.item(), dtype=np.int64)
+        elif node.op == "Concat" and node.attrs.get("axis") in (0, -1) and node.inputs:
+            parts = [vector(t) for t in node.inputs]
+            if any(v is None for v in parts) or sum(v.size for v in parts) > limit:
+                continue
+            value = np.concatenate(parts)
+        else:
+            continue
+        folded[node.outputs[0].name] = value
+    return folded
+
+
 class Graph:
     """Represents a graph containing nodes and tensors."""
 
@@ -1220,6 +1256,8 @@ class Graph:
                     values = sess.run(names, {})
                     constant_values.update(dict(zip(names, values)))
                 except Exception as err:
+                    if error_ok and isinstance(err, ImportError):
+                        constant_values.update(_fold_integer_vectors(graph_clone))
                     G_LOGGER.warning(
                         "Inference failed. You may want to try enabling partitioning to see better results. "
                         f"Note: Error was:\n{err}"

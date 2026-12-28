@@ -25,6 +25,15 @@ class ConvReluBatchNormMatcher(PatternMatcher):
         """Returns the name of the FusionConvReluBN pattern."""
         return "FusionConvReluBN"
 
+    def _reserve_name(self, base):
+        """Returns a tensor name derived from base that is unused in the model, and reserves it."""
+        name, index = base, 0
+        while name in self.used_names:
+            index += 1
+            name = f"{base}_{index}"
+        self.used_names.add(name)
+        return name
+
     def rewrite(self, opset=11):
         """Moves the BatchNormalization scale into the Conv weights, leaving only an Add after the activation."""
         match_case = {}
@@ -43,6 +52,17 @@ class ConvReluBatchNormMatcher(PatternMatcher):
         ):
             return match_case
 
+        # Folding into FP16/BF16 weights can overflow the Conv output before the activation, and mixed
+        # precision would give the new Add mismatched input types, so require a single FP32/FP64 type.
+        dtype = conv_node.inputs[0].dtype
+        if dtype not in (np.float32, np.float64):
+            return match_case
+        if any(value.dtype != dtype for value in [*conv_node.inputs[1:], *bn_node.inputs[1:]]):
+            return match_case
+        intermediates = [conv_node.outputs[0], act_node.outputs[0], bn_node.outputs[0]]
+        if any(value.dtype is not None and value.dtype != dtype for value in intermediates):
+            return match_case
+
         weight = conv_node.inputs[1].values
         bn_scale, bn_bias, bn_mean, bn_var = (value.values for value in bn_node.inputs[1:5])
         channels = weight.shape[0]
@@ -54,16 +74,27 @@ class ConvReluBatchNormMatcher(PatternMatcher):
         if not np.all(np.isfinite(scale) & (scale >= 0)):
             return match_case
 
+        # Compute every folded constant before touching the graph, so that fusion can still be skipped.
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            new_weight = (weight * scale.reshape([-1] + [1] * (weight.ndim - 1))).astype(dtype)
+            add_bias = (bn_bias - bn_mean * scale).reshape([channels] + [1] * (weight.ndim - 2)).astype(dtype)
+            folded = [(weight, new_weight)]
+            if len(conv_node.inputs) == 3:
+                conv_bias = conv_node.inputs[2].values
+                folded.append((conv_bias, (conv_bias * scale).astype(dtype)))
+        if not all(np.all(np.isfinite(value)) for value in [add_bias, *(new for _, new in folded)]):
+            return match_case
+        # A positive BatchNormalization scale must not underflow a nonzero value to zero.
+        for old, new in folded:
+            positive = (bn_scale > 0).reshape([-1] + [1] * (old.ndim - 1))
+            if np.any(positive & (old != 0) & (new == 0)):
+                return match_case
+
         output_name = bn_node.outputs[0].name
-        new_weight = weight * scale.reshape([-1] + [1] * (weight.ndim - 1))
-        inputs = [conv_node.inputs[0], gs.Constant(output_name + "_weight", values=new_weight.astype(weight.dtype))]
-        if len(conv_node.inputs) == 3:
-            conv_bias = conv_node.inputs[2].values
-            inputs.append(
-                gs.Constant(output_name + "_conv_bias", values=(conv_bias * scale).astype(conv_bias.dtype))
-            )
-        add_bias = (bn_bias - bn_mean * scale).reshape([channels] + [1] * (weight.ndim - 2))
-        add_constant = gs.Constant(output_name + "_bias", values=add_bias.astype(bn_bias.dtype))
+        inputs = [conv_node.inputs[0]]
+        for suffix, (_, new) in zip(("_weight", "_conv_bias"), folded):
+            inputs.append(gs.Constant(self._reserve_name(output_name + suffix), values=new))
+        add_constant = gs.Constant(self._reserve_name(output_name + "_bias"), values=add_bias)
 
         conv_outputs = list(conv_node.outputs)
         act_outputs = list(act_node.outputs)

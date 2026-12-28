@@ -24,6 +24,23 @@ from onnxslim.core.pattern.fusion.padconv import PadConvMatcher
 from onnxslim.core.pattern.fusion.reduce import ReducePatternMatcher
 
 
+def _conv_act_bn_model(activation, values, elem_type):
+    """Build a single-channel Conv -> activation -> BatchNormalization model with initializers from values."""
+    conv_inputs = ["x", "w", "b"] if "b" in values else ["x", "w"]
+    graph = helper.make_graph(
+        [
+            helper.make_node("Conv", conv_inputs, ["c"]),
+            helper.make_node(activation, ["c"], ["a"]),
+            helper.make_node("BatchNormalization", ["a", "scale", "bias", "mean", "var"], ["y"]),
+        ],
+        "conv_act_bn",
+        [helper.make_tensor_value_info("x", elem_type, [1, 1, 2, 2])],
+        [helper.make_tensor_value_info("y", elem_type, [1, 1, 2, 2])],
+        [numpy_helper.from_array(value, name=name) for name, value in values.items()],
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+
+
 class TestFusionPatterns(unittest.TestCase):
     def test_conv_activation_bn_partial_fusion(self):
         """Conv -> [Leaky]Relu -> BN keeps only an Add when the BN scale is non-negative."""
@@ -63,6 +80,79 @@ class TestFusionPatterns(unittest.TestCase):
                 expected = ReferenceEvaluator(model).run(None, {"x": x})[0]
                 actual = ReferenceEvaluator(slimmed).run(None, {"x": x})[0]
                 np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
+
+    def test_conv_activation_bn_skips_fp16_overflow(self):
+        """FP16 weights are not scaled, as the scaled Conv output could overflow before the activation."""
+        x = np.full((1, 1, 2, 2), 10, dtype=np.float16)
+        for activation in ("Relu", "LeakyRelu"):
+            with self.subTest(activation=activation):
+                values = {"w": [[[[100]]]], "scale": [100], "bias": [0], "mean": [1000], "var": [1]}
+                model = _conv_act_bn_model(
+                    activation,
+                    {name: np.array(value, dtype=np.float16) for name, value in values.items()},
+                    TensorProto.FLOAT16,
+                )
+
+                slimmed = onnxslim.slim(model)
+
+                self.assertIn("BatchNormalization", [node.op_type for node in slimmed.graph.node])
+                expected = ReferenceEvaluator(model).run(None, {"x": x})[0]
+                actual = ReferenceEvaluator(slimmed).run(None, {"x": x})[0]
+                self.assertTrue(np.all(np.isfinite(actual)))
+                np.testing.assert_array_equal(actual, expected)
+
+    def test_conv_activation_bn_skips_mixed_precision(self):
+        """Fusion is skipped when the BatchNormalization parameters do not share the input type."""
+        cases = [(TensorProto.FLOAT16, np.float16), (TensorProto.FLOAT, np.float32)]
+        for activation in ("Relu", "LeakyRelu"):
+            for elem_type, dtype in cases:
+                with self.subTest(activation=activation, dtype=dtype):
+                    values = {
+                        "w": np.ones((1, 1, 1, 1), dtype=dtype),
+                        "scale": np.ones(1, dtype=np.float16),
+                        "bias": np.ones(1, dtype=np.float16),
+                        "mean": np.zeros(1, dtype=np.float32),
+                        "var": np.ones(1, dtype=np.float32),
+                    }
+                    model = _conv_act_bn_model(activation, values, elem_type)
+                    onnx.checker.check_model(model, full_check=True)
+
+                    slimmed = onnxslim.slim(model)
+
+                    onnx.checker.check_model(slimmed, full_check=True)
+                    self.assertIn("BatchNormalization", [node.op_type for node in slimmed.graph.node])
+
+    def test_conv_activation_bn_avoids_name_collisions(self):
+        """Generated initializer names do not overwrite existing tensors."""
+        x = np.arange(4, dtype=np.float32).reshape(1, 1, 2, 2)
+        taken = {"y_weight": 3.0, "y_conv_bias": 5.0, "y_bias": 7.0}
+        for activation in ("Relu", "LeakyRelu"):
+            with self.subTest(activation=activation):
+                values = {"w": [[[[2]]]], "b": [1], "scale": [2], "bias": [1], "mean": [0.5], "var": [1]}
+                values.update(taken)
+                model = _conv_act_bn_model(
+                    activation,
+                    {name: np.array(value, dtype=np.float32) for name, value in values.items()},
+                    TensorProto.FLOAT,
+                )
+                for name in taken:
+                    model.graph.node.append(helper.make_node("Add", ["x", name], [f"{name}_out"]))
+                    model.graph.output.append(
+                        helper.make_tensor_value_info(f"{name}_out", TensorProto.FLOAT, list(x.shape))
+                    )
+
+                slimmed = onnxslim.slim(model)
+
+                onnx.checker.check_model(slimmed, full_check=True)
+                self.assertNotIn("BatchNormalization", [node.op_type for node in slimmed.graph.node])
+                names = [value.name for value in [*slimmed.graph.input, *slimmed.graph.initializer]]
+                names += [name for node in slimmed.graph.node for name in node.output]
+                self.assertEqual(len(names), len(set(names)))
+                expected = ReferenceEvaluator(model).run(None, {"x": x})
+                actual = ReferenceEvaluator(slimmed).run(None, {"x": x})
+                self.assertEqual(len(actual), len(expected))
+                for result, reference in zip(actual, expected):
+                    np.testing.assert_allclose(result, reference, rtol=1e-5)
 
     def test_convmul_pattern(self):
         # Test the ConvMul pattern matcher

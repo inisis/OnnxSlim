@@ -724,6 +724,26 @@ def test_slim_keeps_flatten_after_ceil_mode_pool_with_runtime_dependent_size(op_
     np.testing.assert_allclose(actual, expected)
 
 
+@pytest.mark.parametrize("auto_pad", ["SAME_UPPER", "SAME_LOWER"])
+def test_slim_keeps_flatten_after_dilated_same_pool(auto_pad):
+    """ONNX infers the size of the undilated kernel, ONNX Runtime returns a smaller output."""
+    import onnxruntime as ort
+
+    model = flatten_after_pool_model(
+        "MaxPool", kernel_shape=[2, 2], strides=[1, 1], dilations=[2, 2], auto_pad=auto_pad
+    )
+    feeds = {"x": np.arange(150, dtype=np.float32).reshape(2, 3, 5, 5)}
+
+    slimmed = onnxslim.slim(copy.deepcopy(model))
+
+    onnx.checker.check_model(slimmed, full_check=True)
+    expected, actual = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"]).run(None, feeds)[0]
+        for m in (model, slimmed)
+    )
+    np.testing.assert_allclose(actual, expected)
+
+
 @pytest.mark.parametrize("op_type", ["MaxPool", "AveragePool", "LpPool"])
 def test_slim_still_folds_flatten_after_ceil_mode_pool_with_known_size(op_type):
     """The last window starts inside the input, so every runtime gives the same size."""

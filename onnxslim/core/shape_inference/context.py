@@ -349,8 +349,11 @@ class InferenceContext:
 
         ceil_mode = get_attribute(node, "ceil_mode", 0)
         auto_pad = get_attribute(node, "auto_pad", b"NOTSET").decode("utf-8")
-        # With ceil_mode and explicit pads, the size can depend on the runtime version, see below
-        if not any(is_symbolic_dims) and not (ceil_mode and auto_pad == "NOTSET"):
+        dilations = get_attribute(node, "dilations", [1] * rank)
+        # ONNX and ONNX Runtime can disagree about these sizes, see below
+        ambiguous_ceil = ceil_mode and auto_pad == "NOTSET"
+        ambiguous_same = node.op_type.endswith("Pool") and auto_pad.startswith("SAME") and any(d > 1 for d in dilations)
+        if not any(is_symbolic_dims) and not (ambiguous_ceil or ambiguous_same):
             shape = get_shape_from_value_info(self.known_vi_[node.output[0]])
             if len(shape) > 0:
                 assert len(sympy_shape) == len(shape)
@@ -360,7 +363,6 @@ class InferenceContext:
                     sympy_shape[-rank:] = [sympy.Integer(d) for d in shape[-rank:]]
                 return sympy_shape
 
-        dilations = get_attribute(node, "dilations", [1] * rank)
         strides = get_attribute(node, "strides", [1] * rank)
         effective_kernel_shape = [(k - 1) * d + 1 for k, d in zip(kernel_shape, dilations)]
         pads = get_attribute(node, "pads")
@@ -372,7 +374,7 @@ class InferenceContext:
             axis = -rank + i + (-1 if channels_last else 0)
             input_size = sympy_shape[axis]
             if auto_pad.startswith("SAME"):
-                output_size = sympy.ceiling(input_size / sympy.Integer(strides[i]))
+                undilated_size = output_size = sympy.ceiling(input_size / sympy.Integer(strides[i]))
                 # ONNX Runtime pads pooling operators for the undilated kernel, so dilation shrinks the output
                 if node.op_type.endswith("Pool"):
                     extra = (kernel_shape[i] - 1) * (dilations[i] - 1)
@@ -381,6 +383,9 @@ class InferenceContext:
                         output_size -= fewer
                     else:  # it divides truncating toward zero, which matters for inputs smaller than the dilated kernel
                         output_size = sympy.Max(output_size - fewer - 1, sympy.Min(1, output_size - fewer))
+                    if is_literal(input_size) and output_size != undilated_size:
+                        # ONNX infers the undilated size, so keep it unknown
+                        output_size = self.new_symbolic_dim_from_output(node, 0, len(sympy_shape) + axis)
                 sympy_shape[axis] = output_size
                 continue
             pad_begin, pad_end = pads[i], pads[i + rank]

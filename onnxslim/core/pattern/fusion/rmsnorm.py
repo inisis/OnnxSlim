@@ -13,9 +13,11 @@ def _producer(tensor, op):
     return node if node.op == op and len(node.outputs) == 1 else None
 
 
-def _is_filled(tensor, value):
-    """Return True if `tensor` is a single-element constant equal to `value`."""
-    return isinstance(tensor, gs.Constant) and tensor.values.size == 1 and tensor.values.item() == value
+def _is_filled(tensor, value, max_ndim):
+    """Return True if `tensor` is a single-element constant equal to `value` that cannot expand rank by broadcasting."""
+    if not isinstance(tensor, gs.Constant) or tensor.values.ndim > max_ndim:
+        return False
+    return tensor.values.size == 1 and tensor.values.item() == value
 
 
 @register_fusion_pattern(priority=1, min_opset=23)
@@ -61,7 +63,7 @@ class RMSNormPatternMatcher(PatternMatcher):
             for x, inverse in (node.inputs, node.inputs[::-1]):
                 if reciprocal := _producer(inverse, "Reciprocal"):
                     candidates.append((x, _producer(reciprocal.inputs[0], "Sqrt")))
-                elif (div := _producer(inverse, "Div")) and _is_filled(div.inputs[0], 1):
+                elif x.shape and (div := _producer(inverse, "Div")) and _is_filled(div.inputs[0], 1, len(x.shape)):
                     candidates.append((x, _producer(div.inputs[1], "Sqrt")))
         else:
             return False
@@ -92,7 +94,8 @@ class RMSNormPatternMatcher(PatternMatcher):
             if (mul := _producer(square, "Mul")) and mul.inputs[0] is x and mul.inputs[1] is x:
                 self.epsilon = float(eps.values.item())
                 return True
-            if (power := _producer(square, "Pow")) and power.inputs[0] is x and _is_filled(power.inputs[1], 2):
+            power = _producer(square, "Pow")
+            if power and power.inputs[0] is x and _is_filled(power.inputs[1], 2, len(x.shape)):
                 self.epsilon = float(eps.values.item())
                 return True
         return False

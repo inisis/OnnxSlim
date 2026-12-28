@@ -617,6 +617,60 @@ def test_split_num_outputs_keeps_smaller_last_chunk():
             np.testing.assert_array_equal(output, expected_output)
 
 
+def equal_where_model(first, second, picked, other):
+    """Pick a size with Where, depending on whether two sizes are equal."""
+    return helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node("Shape", ["x"], ["shape"]),
+                helper.make_node("Gather", ["shape", "zero"], ["rows"]),
+                helper.make_node("Gather", ["shape", "one"], ["columns"]),
+                helper.make_node("Div", ["columns", "two"], ["half"]),
+                helper.make_node("Equal", [first, second], ["same"]),
+                helper.make_node("Where", ["same", picked, other], ["size"]),
+                helper.make_node("Expand", ["fill", "size"], ["y"]),
+            ],
+            "equal-where",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", "L"])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None])],
+            [
+                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+                for name, value in (("zero", 0), ("one", 1), ("two", 2), ("four", 4), ("unset", -1))
+            ]
+            + [numpy_helper.from_array(np.ones(1, dtype=np.float32), "fill")],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+        ir_version=8,
+    )
+
+
+@pytest.mark.parametrize("second", ["four", "rows"])
+def test_slim_keeps_equal_on_sizes_that_may_match(second):
+    """Two sizes can be equal at runtime although their symbolic expressions differ."""
+    import onnxruntime as ort
+
+    model = equal_where_model("columns", second, "one", "columns")
+
+    original, slimmed = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"])
+        for m in (model, onnxslim.slim(copy.deepcopy(model)))
+    )
+
+    for shape, size in (((4, 4), 1), ((3, 5), 5)):
+        feeds = {"x": np.zeros(shape, dtype=np.float32)}
+        assert original.run(None, feeds)[0].shape == (size,)
+        assert slimmed.run(None, feeds)[0].shape == (size,)
+
+
+@pytest.mark.parametrize(
+    "first, second, expected",
+    [("columns", "columns", 1), ("columns", "unset", "L"), ("half", "unset", "floor(L/2)")],
+)
+def test_equal_is_still_decided_when_the_sizes_allow_it(first, second, expected):
+    """Exporters compare each target size with -1, which no tensor size can match."""
+    assert output_shape(equal_where_model(first, second, "one", first)) == [expected]
+
+
 @pytest.mark.parametrize("ceil_mode", [0, 1])
 def test_lp_pool_preserves_symbolic_spatial_formula(ceil_mode):
     model = unary_model(

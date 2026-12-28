@@ -5,6 +5,8 @@
 
 import sympy
 
+from onnxslim.third_party._sympy.functions import FloorDiv
+
 from ...utils import is_literal
 
 
@@ -16,10 +18,18 @@ def infer_symbolic_compute_ops(node, ctx):
         operands = [v for v in values if not (is_literal(v) and is_sentinel(int(v)))] or values
         return operands[0] if len(operands) == 1 else op(*operands)
 
+    def equal(lhs, rhs):
+        """Return None when the two sizes may or may not be equal at runtime."""
+        difference = sympy.sympify(lhs - rhs).replace(
+            lambda e: isinstance(e, FloorDiv) and e.base.is_nonnegative and e.divisor.is_positive,
+            lambda e: sympy.Dummy(integer=True, nonnegative=True),
+        )
+        return difference.is_zero
+
     funcs = {
         "Add": lambda l: l[0] + l[1],
         "Div": lambda l: (int(l[0] // l[1]) if isinstance(l[0] // l[1], float) else l[0] // l[1]),
-        "Equal": lambda l: l[0] == l[1],
+        "Equal": lambda l: equal(l[0], l[1]),
         "Floor": lambda l: sympy.floor(l[0]),
         "Max": lambda l: extremum(l, sympy.Max, lambda v: v < -ctx.int_max_),
         "Min": lambda l: extremum(l, sympy.Min, lambda v: v > ctx.int_max_),

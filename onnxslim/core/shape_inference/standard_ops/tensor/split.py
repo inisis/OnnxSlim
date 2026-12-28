@@ -39,7 +39,10 @@ def infer_split_common(node, ctx, make_value_info_func):
     if split is None:
         num_outputs = len(node.output)
         axis_size = input_sympy_shape[axis]
-        if op_set >= 18 and get_attribute(node, "num_outputs") is not None:
+        if node.op_type == "Split" and op_set >= 13 and len(node.input) > 1 and node.input[1]:
+            # Runtime split sizes can differ even when the axis length is known.
+            split = [ctx.new_symbolic_dim_from_output(node, i, axis) for i in range(num_outputs)]
+        elif op_set >= 18 and get_attribute(node, "num_outputs") is not None:
             # Split-18 permits a smaller final chunk when num_outputs is explicit.
             chunk_size = sympy.ceiling(axis_size / sympy.Integer(num_outputs))
             last_chunk_size = axis_size - chunk_size * (num_outputs - 1)

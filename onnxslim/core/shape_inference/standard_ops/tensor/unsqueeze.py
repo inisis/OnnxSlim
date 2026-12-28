@@ -7,7 +7,7 @@ from onnx import helper
 
 from ...base import ShapeHandler
 from ...registry import register_shape_handler
-from ...utils import get_attribute, get_opset, handle_negative_axis
+from ...utils import as_list, get_attribute, get_opset, handle_negative_axis
 
 
 class UnsqueezeHandler(ShapeHandler):
@@ -49,6 +49,10 @@ class UnsqueezeHandler(ShapeHandler):
             )
         )
         ctx.pass_on_sympy_data(node)
+        # A scalar becomes a 1-D tensor here, and consumers such as Reshape iterate over its value.
+        name = node.output[0]
+        if output_rank == 1 and name in ctx.sympy_data_:
+            ctx.sympy_data_[name] = as_list(ctx.sympy_data_[name], keep_none=True)
 
 
 register_shape_handler(UnsqueezeHandler())

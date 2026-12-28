@@ -196,6 +196,191 @@ def test_reduce_sum_with_omitted_axes_placeholder():
         assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
 
 
+def reduce_prod_model(inputs, output_shape, axes_input=None, axes_length=2, opset=18, **attrs):
+    """Build a ReduceProd model whose Flatten branch only stays symbolic without a whole-graph fallback."""
+    graph_inputs = [helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H", 5])]
+    initializers = []
+    if axes_input is not None:
+        initializers.append(numpy_helper.from_array(np.array(axes_input, dtype=np.int64), "axes"))
+    elif "axes" in inputs:
+        graph_inputs.append(helper.make_tensor_value_info("axes", TensorProto.INT64, [axes_length]))
+    graph = helper.make_graph(
+        [
+            helper.make_node("Flatten", ["X"], ["Z"], axis=2),
+            helper.make_node("ReduceProd", inputs, ["Y"], **attrs),
+        ],
+        "ReduceProd",
+        graph_inputs,
+        [
+            helper.make_tensor_value_info("Y", TensorProto.FLOAT, output_shape),
+            helper.make_tensor_value_info("Z", TensorProto.FLOAT, [None, None]),
+        ],
+        initializers,
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    if output_shape is not None:
+        # The checker requires a shape on every graph output.
+        onnx.checker.check_model(model, full_check=True)
+    return model
+
+
+@pytest.mark.parametrize(
+    "axes,attrs,expected",
+    [
+        ([1], {}, ["N", 1, "H", 5]),
+        ([1], {"keepdims": 0}, ["N", "H", 5]),
+        ([-1, 0], {}, [1, 3, "H", 1]),
+        ([-1, 0], {"keepdims": 0}, [3, "H"]),
+        ([], {}, [1, 1, 1, 1]),
+        ([], {"keepdims": 0}, []),
+        ([], {"noop_with_empty_axes": 1}, ["N", 3, "H", 5]),
+    ],
+)
+def test_reduce_prod_with_constant_axes_input(axes, attrs, expected):
+    model = reduce_prod_model(["X", "axes"], [None] * len(expected), axes_input=axes, **attrs)
+
+    inferred = shape_infer(model)
+    assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
+
+
+@pytest.mark.parametrize("inputs", [["X"], ["X", ""]])
+@pytest.mark.parametrize(
+    "attrs,expected",
+    [
+        ({}, [1, 1, 1, 1]),
+        ({"keepdims": 0}, []),
+        ({"noop_with_empty_axes": 1}, ["N", 3, "H", 5]),
+    ],
+)
+def test_reduce_prod_with_omitted_axes(inputs, attrs, expected):
+    model = reduce_prod_model(inputs, [None] * len(expected), **attrs)
+
+    inferred = shape_infer(model)
+    assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
+
+
+@pytest.mark.parametrize(
+    "axes_length,keepdims,rank", [(2, 1, 4), ("K", 1, 4), (0, 1, 4), (1, 0, 3), (2, 0, 2), (4, 0, 0)]
+)
+def test_reduce_prod_with_runtime_axes_infers_rank(axes_length, keepdims, rank):
+    model = reduce_prod_model(["X", "axes"], None, axes_length=axes_length, keepdims=keepdims)
+
+    inferred = shape_infer(model)
+    onnx.checker.check_model(inferred, full_check=True)
+    reduced, flattened = inferred.graph.output
+    dims = value_info_shape(reduced)
+    assert len(dims) == rank and all(isinstance(dim, str) and dim for dim in dims)
+    assert len(set(dims)) == rank
+    assert value_info_shape(flattened) == ["3*N", "5*H"]
+
+
+@pytest.mark.parametrize("axes_length", [0, "K"])
+def test_reduce_prod_with_runtime_axes_keeps_declared_shape(axes_length):
+    # The output rank depends on the number of axes, so only the declared shape is known.
+    declared = ["N", "H"] if axes_length else []
+    model = reduce_prod_model(["X", "axes"], declared, axes_length=axes_length, keepdims=0)
+
+    reduced, flattened = shape_infer(model).graph.output
+    assert reduced.type.tensor_type.HasField("shape")
+    assert value_info_shape(reduced) == declared
+    assert value_info_shape(flattened) == ["3*N", "5*H"]
+
+
+@pytest.mark.parametrize("keepdims,rank", [(1, 4), (0, 3)])
+def test_reduce_prod_with_symbolic_axes_from_shape(keepdims, rank):
+    # The axes value is tracked here, but as the symbol "A" instead of a number.
+    graph = helper.make_graph(
+        [
+            helper.make_node("Flatten", ["X"], ["Z"], axis=2),
+            helper.make_node("Shape", ["axis_selector"], ["axes"]),
+            helper.make_node("ReduceProd", ["X", "axes"], ["Y"], keepdims=keepdims),
+        ],
+        "ReduceProd",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H", 5]),
+            helper.make_tensor_value_info("axis_selector", TensorProto.FLOAT, ["A"]),
+        ],
+        [
+            helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None] * rank),
+            helper.make_tensor_value_info("Z", TensorProto.FLOAT, [None, None]),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    onnx.checker.check_model(model, full_check=True)
+
+    reduced, flattened = (value_info_shape(out) for out in shape_infer(model).graph.output)
+    assert len(reduced) == rank and all(isinstance(dim, str) and dim for dim in reduced)
+    assert flattened == ["3*N", "5*H"]
+
+
+@pytest.mark.parametrize(
+    "attrs,expected",
+    [
+        ({"axes": [1, -1]}, ["N", 1, "H", 1]),
+        ({"axes": [1, -1], "keepdims": 0}, ["N", "H"]),
+        ({}, [1, 1, 1, 1]),
+    ],
+)
+def test_reduce_prod_with_axes_attribute(attrs, expected):
+    model = reduce_prod_model(["X"], [None] * len(expected), opset=13, **attrs)
+
+    inferred = shape_infer(model)
+    assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
+
+
+@pytest.mark.parametrize("opset", [13, 18])
+@pytest.mark.parametrize("keepdims", [0, 1])
+@pytest.mark.parametrize("axes", [None, [-1]])
+@pytest.mark.parametrize("consumer", ["ConstantOfShape", "Reshape"])
+def test_reduce_prod_propagates_symbolic_dimension_product(opset, keepdims, axes, consumer):
+    # Shape -> ReduceProd is how exporters compute the number of elements.
+    attrs = {"keepdims": keepdims}
+    inputs, initializers = ["shape"], []
+    if axes is not None and opset < 18:
+        attrs["axes"] = axes
+    elif axes is not None:
+        inputs.append("axes")
+        initializers.append(numpy_helper.from_array(np.array(axes, dtype=np.int64), "axes"))
+    nodes = [helper.make_node("Shape", ["X"], ["shape"]), helper.make_node("ReduceProd", inputs, ["size"], **attrs)]
+    size = "size"
+    if not keepdims:
+        initializers.append(numpy_helper.from_array(np.array([0], dtype=np.int64), "zero"))
+        nodes.append(helper.make_node("Unsqueeze", ["size", "zero"], ["size_1d"]))
+        size = "size_1d"
+    nodes.append(helper.make_node(consumer, ["X", size] if consumer == "Reshape" else [size], ["Y"]))
+    graph = helper.make_graph(
+        nodes,
+        "ReduceProd",
+        [helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H"])],
+        [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None])],
+        initializers,
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+
+    assert output_shape(model) == ["3*H*N"]
+
+
+def test_unsqueezed_scalar_dimension_is_a_reshape_target():
+    graph = helper.make_graph(
+        [
+            helper.make_node("Shape", ["X"], ["shape"]),
+            helper.make_node("Gather", ["shape", "index"], ["dim"]),
+            helper.make_node("Unsqueeze", ["dim", "axes"], ["target"]),
+            helper.make_node("Reshape", ["X", "target"], ["Y"]),
+        ],
+        "Unsqueeze",
+        [helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 1])],
+        [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None])],
+        [
+            numpy_helper.from_array(np.array(0, dtype=np.int64), "index"),
+            numpy_helper.from_array(np.array([0], dtype=np.int64), "axes"),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+
+    assert output_shape(model) == ["N"]
+
+
 def test_reshape_allowzero_preserves_literal_zeros():
     for attrs, target, expected in (
         ({}, [0, 0], ["N", 0]),

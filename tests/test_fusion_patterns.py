@@ -7,6 +7,7 @@ import onnx
 import onnx.helper as helper
 import onnx.numpy_helper as numpy_helper
 from onnx import TensorProto
+from onnx.reference import ReferenceEvaluator
 from utils import run_onnx
 
 import onnxslim
@@ -749,6 +750,60 @@ class TestFusionPatterns(unittest.TestCase):
             self.assertLessEqual(len(optimized_model.graph.node), original_node_count)
 
         os.unlink(f.name)
+
+    def test_rmsnorm_pattern(self):
+        rng = np.random.default_rng(0)
+        x = rng.standard_normal((2, 3, 8)).astype(np.float32)
+        weight = rng.standard_normal(8).astype(np.float32)
+
+        def build(opset, square, inverse):
+            initializers = {"weight": weight, "eps": np.float32(1e-6), "two": np.float32(2), "one": np.float32(1)}
+            nodes = [
+                helper.make_node("Mul", ["x", "x"], ["sq"])
+                if square == "Mul"
+                else helper.make_node("Pow", ["x", "two"], ["sq"])
+            ]
+            if opset >= 18:
+                initializers["axes"] = np.array([-1], dtype=np.int64)
+                nodes.append(helper.make_node("ReduceMean", ["sq", "axes"], ["mean"]))
+            else:
+                nodes.append(helper.make_node("ReduceMean", ["sq"], ["mean"], axes=[-1]))
+            nodes += [
+                helper.make_node("Add", ["mean", "eps"], ["add"]),
+                helper.make_node("Sqrt", ["add"], ["rms"]),
+            ]
+            if inverse == "Div":
+                nodes.append(helper.make_node("Div", ["x", "rms"], ["norm"]))
+            else:
+                if inverse == "Reciprocal":
+                    nodes.append(helper.make_node("Reciprocal", ["rms"], ["inv"]))
+                else:
+                    nodes.append(helper.make_node("Div", ["one", "rms"], ["inv"]))
+                nodes.append(helper.make_node("Mul", ["x", "inv"], ["norm"]))
+            nodes.append(helper.make_node("Mul", ["weight", "norm"], ["y"]))
+            graph = helper.make_graph(
+                nodes,
+                "rmsnorm",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["batch", "seq", 8])],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, ["batch", "seq", 8])],
+                [numpy_helper.from_array(np.asarray(v), name=k) for k, v in initializers.items()],
+            )
+            return helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=10)
+
+        for square in ("Mul", "Pow"):
+            for inverse in ("Div", "Reciprocal", "OneDiv"):
+                with self.subTest(square=square, inverse=inverse):
+                    model = build(23, square, inverse)
+                    slimmed = onnxslim.slim(model)
+                    self.assertEqual([node.op_type for node in slimmed.graph.node], ["RMSNormalization"])
+                    onnx.checker.check_model(slimmed, full_check=True)
+                    expected = ReferenceEvaluator(model).run(None, {"x": x})[0]
+                    actual = ReferenceEvaluator(slimmed).run(None, {"x": x})[0]
+                    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+
+        # RMSNormalization does not exist before opset 23
+        slimmed = onnxslim.slim(build(22, "Mul", "Div"))
+        self.assertNotIn("RMSNormalization", [node.op_type for node in slimmed.graph.node])
 
     def test_concat_reshape_pattern(self):
         # Test the ConcatReshape pattern matcher

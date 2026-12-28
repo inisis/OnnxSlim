@@ -69,13 +69,13 @@ class MatMulAddPatternMatcher(PatternMatcher):
             ):
                 gemm_output_shape = [
                     int(np.prod(input_variable.shape[:-1])),
-                    matmul_bias_variable.values.shape[-1],
+                    matmul_bias_variable.shape[-1],
                 ]
-                if not can_broadcast_to(add_bias_variable.values.shape, gemm_output_shape):
+                if not can_broadcast_to(add_bias_variable.shape, gemm_output_shape):
                     return match_case
                 pre_reshape_const = gs.Constant(
                     f"{matmul_name}_pre_reshape_in",
-                    values=np.array([-1, matmul_bias_variable.values.shape[0]], dtype=np.int64),
+                    values=np.array([-1, matmul_bias_variable.shape[0]], dtype=np.int64),
                 )
                 inputs = []
                 inputs.append(input_variable)
@@ -137,7 +137,7 @@ class MatMulAddPatternMatcher(PatternMatcher):
 
                 values = [
                     *list(input_variable.shape[:-1]),
-                    matmul_bias_variable.values.shape[-1],
+                    matmul_bias_variable.shape[-1],
                 ]
                 post_reshape_const = gs.Constant(
                     f"{matmul_name}_post_reshape_in",

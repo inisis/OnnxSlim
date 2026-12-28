@@ -679,6 +679,62 @@ def test_symbolic_pool_shape_matches_onnxruntime(op_type, attrs, width, expected
     assert real == expected
 
 
+def flatten_after_pool_model(op_type, **pool):
+    return helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node(op_type, ["x"], ["pooled"], **pool),
+                helper.make_node("Shape", ["pooled"], ["shape"]),
+                helper.make_node("Slice", ["shape", "zero", "one"], ["batch"]),
+                helper.make_node("Slice", ["shape", "one", "four"], ["rest"]),
+                helper.make_node("ReduceProd", ["rest"], ["features"], keepdims=1),
+                helper.make_node("Concat", ["batch", "features"], ["target"], axis=0),
+                helper.make_node("Reshape", ["pooled", "target"], ["y"]),
+            ],
+            "flatten-after-pool",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 3, 5, 5])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, ["N", "features"])],
+            [
+                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+                for name, value in (("zero", 0), ("one", 1), ("four", 4))
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+        ir_version=8,
+    )
+
+
+@pytest.mark.parametrize("op_type", ["MaxPool", "AveragePool", "LpPool"])
+def test_slim_keeps_flatten_after_ceil_mode_pool_with_runtime_dependent_size(op_type):
+    """ONNX and older ONNX Runtime versions count a last window in the end padding, newer ones do not."""
+    import onnxruntime as ort
+
+    model = flatten_after_pool_model(op_type, kernel_shape=[2, 2], strides=[2, 2], pads=[1, 1, 1, 1], ceil_mode=1)
+    feeds = {"x": np.arange(150, dtype=np.float32).reshape(2, 3, 5, 5)}
+
+    slimmed = onnxslim.slim(copy.deepcopy(model))
+
+    onnx.checker.check_model(slimmed, full_check=True)
+    # The size is still read from the pooled tensor, so the model does not depend on one runtime version
+    assert "Shape" in [node.op_type for node in slimmed.graph.node]
+    expected, actual = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"]).run(None, feeds)[0]
+        for m in (model, slimmed)
+    )
+    np.testing.assert_allclose(actual, expected)
+
+
+@pytest.mark.parametrize("op_type", ["MaxPool", "AveragePool", "LpPool"])
+def test_slim_still_folds_flatten_after_ceil_mode_pool_with_known_size(op_type):
+    """The last window starts inside the input, so every runtime gives the same size."""
+    model = flatten_after_pool_model(op_type, kernel_shape=[2, 2], strides=[2, 2], ceil_mode=1)
+
+    slimmed = onnxslim.slim(copy.deepcopy(model))
+
+    onnx.checker.check_model(slimmed, full_check=True)
+    assert [node.op_type for node in slimmed.graph.node] == [op_type, "Reshape"]
+
+
 def test_pad_18_applies_pads_in_explicit_axis_order():
     import onnxruntime as ort
 

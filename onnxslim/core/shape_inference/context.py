@@ -347,7 +347,10 @@ class InferenceContext:
         spatial_shape = sympy_shape[-rank - 1 : -1] if channels_last else sympy_shape[-rank:]
         is_symbolic_dims = [not is_literal(i) for i in spatial_shape]
 
-        if not any(is_symbolic_dims):
+        ceil_mode = get_attribute(node, "ceil_mode", 0)
+        auto_pad = get_attribute(node, "auto_pad", b"NOTSET").decode("utf-8")
+        # With ceil_mode and explicit pads, the size can depend on the runtime version, see below
+        if not any(is_symbolic_dims) and not (ceil_mode and auto_pad == "NOTSET"):
             shape = get_shape_from_value_info(self.known_vi_[node.output[0]])
             if len(shape) > 0:
                 assert len(sympy_shape) == len(shape)
@@ -360,13 +363,11 @@ class InferenceContext:
         dilations = get_attribute(node, "dilations", [1] * rank)
         strides = get_attribute(node, "strides", [1] * rank)
         effective_kernel_shape = [(k - 1) * d + 1 for k, d in zip(kernel_shape, dilations)]
-        auto_pad = get_attribute(node, "auto_pad", b"NOTSET").decode("utf-8")
         pads = get_attribute(node, "pads")
         if pads is None or auto_pad == "VALID":
             pads = [0] * (2 * rank)
         assert len(pads) == 2 * rank
 
-        ceil_mode = get_attribute(node, "ceil_mode", 0)
         for i in range(rank):
             axis = -rank + i + (-1 if channels_last else 0)
             input_size = sympy_shape[axis]
@@ -390,7 +391,11 @@ class InferenceContext:
             output_size = sympy.ceiling(span / sympy.Integer(strides[i])) + 1
             # The last window must start inside the input or the leading padding
             if strides[i] + pad_end > effective_kernel_shape[i]:
-                output_size = sympy.Min(output_size, FloorDiv(input_size + pad_begin - 1, strides[i]) + 1)
+                clipped_size = sympy.Min(output_size, FloorDiv(input_size + pad_begin - 1, strides[i]) + 1)
+                if is_literal(input_size) and clipped_size != output_size:
+                    # ONNX and ONNX Runtime before 1.21 also count a window in the end padding, so keep the size unknown
+                    clipped_size = self.new_symbolic_dim_from_output(node, 0, len(sympy_shape) + axis)
+                output_size = clipped_size
             sympy_shape[axis] = output_size
         return sympy_shape
 

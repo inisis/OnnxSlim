@@ -333,12 +333,12 @@ def dump_model_info_to_disk(model_info: dict):
             writer.writeheader()
 
         # Write the data
-        for node_name, info in model_info.op_info.items():
+        for info in model_info.op_info.values():
             op_type, output_info_list = info.op, info.outputs
             if len(output_info_list) >= 1:
                 # Write the first row with actual NodeName and OpType
                 row_data_first = {
-                    "NodeName": node_name,
+                    "NodeName": info.name,
                     "OpType": op_type,
                     "OutputDtype": output_info_list[0].dtype,  # First entry in the list
                     "OutputShape": output_info_list[0].shape,  # First entry in the list
@@ -445,7 +445,9 @@ class ModelInfo:
 
         value_info_dict = {value_info.name: value_info for value_info in model.graph.value_info}
 
-        def get_graph_node_info(graph: onnx.GraphProto) -> dict[str, list[str]]:
+        node_infos = []
+
+        def get_graph_node_info(graph: onnx.GraphProto):
             for node in graph.node:
                 op_type = node.op_type
                 self.op_type_counts[op_type] += 1
@@ -456,7 +458,7 @@ class ModelInfo:
                         tensor_info = TensorInfo(tensor)
                         output_tensor_info.append(tensor_info)
 
-                self.op_info[node.name] = OperatorInfo(node, output_tensor_info)
+                node_infos.append(OperatorInfo(node, output_tensor_info))
 
                 for attr in node.attribute:
                     ATTR_TYPE_MAPPING = {v: k for k, v in onnx.AttributeProto.AttributeType.items()}
@@ -466,6 +468,16 @@ class ModelInfo:
                             get_graph_node_info(attr.g)
 
         get_graph_node_info(model.graph)
+
+        # ONNX allows nodes without a name, so give each of them its own key.
+        names = {info.name for info in node_infos}
+        for i, info in enumerate(node_infos):
+            key = info.name
+            if not key:
+                key = f"{info.op}_{i}"
+                while key in names:
+                    key += "_"
+            self.op_info[key] = info
 
     @property
     def input_maps(self):

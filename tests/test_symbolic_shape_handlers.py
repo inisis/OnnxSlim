@@ -735,6 +735,78 @@ def test_slim_still_folds_flatten_after_ceil_mode_pool_with_known_size(op_type):
     assert [node.op_type for node in slimmed.graph.node] == [op_type, "Reshape"]
 
 
+@pytest.mark.parametrize(
+    "start, end, step",
+    [
+        (-4, 2**63 - 1, 1),
+        (-4, 2**63 - 1, 2),
+        (-4, -1, 1),
+        (-(2**63), 3, 1),
+        (-1, -4, -1),
+        (3, -(2**63), -1),
+        (2**63 - 1, 0, -1),
+        (-1, -(2**63), -1),
+        (-4, -(2**63), -2),
+    ],
+)
+def test_slim_slices_a_symbolic_axis_like_onnxruntime(start, end, step):
+    """A start or end outside the axis is moved to its first or last element."""
+    import onnxruntime as ort
+
+    model = helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node("Slice", ["x", "start", "end", "axis", "step"], ["sliced"]),
+                helper.make_node("Shape", ["sliced"], ["shape"]),
+                helper.make_node("ReduceProd", ["shape"], ["size"], keepdims=1),
+                helper.make_node("Reshape", ["sliced", "size"], ["y"]),
+            ],
+            "slice-flatten",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 3])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None])],
+            [
+                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+                for name, value in (("start", start), ("end", end), ("axis", 0), ("step", step))
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+        ir_version=8,
+    )
+
+    length = sympy.Symbol("N")
+    inferred = shape_infer(copy.deepcopy(model))
+    dim = sympy.sympify(value_info_shape(inferred.graph.value_info[0])[0], locals={"N": length})
+    original, slimmed = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"])
+        for m in (model, onnxslim.slim(copy.deepcopy(model)))
+    )
+
+    for size in (1, 2, 4, 7):
+        feeds = {"x": np.arange(3 * size, dtype=np.float32).reshape(size, 3)}
+        expected = original.run(None, feeds)[0]
+        assert dim.subs(length, size) * 3 == len(expected)
+        np.testing.assert_array_equal(slimmed.run(None, feeds)[0], expected)
+
+
+@pytest.mark.parametrize("start, expected", [(-1, 1), (0, "N"), (2, "Max(0, N - 2)"), (-4, "Min(4, N)")])
+def test_slice_to_the_end_keeps_simple_sizes(start, expected):
+    model = helper.make_model(
+        helper.make_graph(
+            [helper.make_node("Slice", ["x", "start", "end"], ["y"])],
+            "slice",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N"])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None])],
+            [
+                numpy_helper.from_array(np.array([start], dtype=np.int64), "start"),
+                numpy_helper.from_array(np.array([2**63 - 1], dtype=np.int64), "end"),
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+    )
+
+    assert output_shape(model) == [expected]
+
+
 def test_pad_18_applies_pads_in_explicit_axis_order():
     import onnxruntime as ort
 

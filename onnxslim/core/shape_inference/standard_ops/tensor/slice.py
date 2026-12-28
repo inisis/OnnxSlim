@@ -119,17 +119,20 @@ class SliceHandler(ShapeHandler):
                     new_sympy_shape[i] = len(range(start, stop, step))
                     continue
 
+                # A start or end before the axis is moved to its beginning. The last element is assumed to exist,
+                # so an index of -1 needs no limit.
+                lowest_end = 0 if t > 0 else -1
+                limit_start, limit_end = (is_literal(index) and -ctx.int_max_ < index < -1 for index in (s, e))
+
                 if is_literal(e):
                     e = handle_negative_index(e, new_sympy_shape[i])
                 if is_literal(e):
                     if e >= ctx.int_max_:
                         e = new_sympy_shape[i]
                     elif e <= -ctx.int_max_:
-                        e = 0 if s > 0 else -1
+                        e = lowest_end
                     elif is_literal(new_sympy_shape[i]):
-                        if e < 0:
-                            e = max(0, e + new_sympy_shape[i])
-                        e = min(e, new_sympy_shape[i])
+                        e = max(lowest_end, min(e, new_sympy_shape[i]))
                     else:
                         if e > 0:
                             e = sympy.Min(e, new_sympy_shape[i]) if e > 1 else e
@@ -151,11 +154,22 @@ class SliceHandler(ShapeHandler):
                                 logger.warning(f"Unable to determine if {e} <= {new_sympy_shape[i]}, treat as equal")
                                 e = new_sympy_shape[i]
 
-                s = handle_negative_index(s, new_sympy_shape[i])
-                if is_literal(new_sympy_shape[i]) and is_literal(s):
-                    s = max(0, min(s, new_sympy_shape[i]))
+                if limit_end and t < 0 and not is_literal(e):
+                    e = sympy.Max(lowest_end, e)
 
-                new_dim = sympy.simplify((e - s + t + (-1 if t > 0 else 1)) // t)
+                s = handle_negative_index(s, new_sympy_shape[i])
+                if is_literal(s):
+                    last_start = new_sympy_shape[i] + lowest_end
+                    if is_literal(last_start):
+                        s = min(s, last_start)
+                    elif t < 0 and s > 0:
+                        s = last_start if s >= ctx.int_max_ else sympy.Min(s, last_start)
+                    s = max(0, s) if is_literal(s) else s
+                extent = e - s
+                if limit_start and not is_literal(s):
+                    extent = sympy.Min(extent, e)
+
+                new_dim = sympy.simplify((extent + t + (-1 if t > 0 else 1)) // t)
                 new_sympy_shape[i] = max(0, new_dim) if is_literal(new_dim) else sympy.Max(0, new_dim)
 
             ctx.update_computed_dims(new_sympy_shape)

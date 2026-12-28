@@ -432,6 +432,48 @@ class TestGraphValidityRegressions(unittest.TestCase):
         # Other passes inline an If with a constant condition. The sampling node must survive.
         self.assertIn("RandomNormal", [node.op_type for node in optimized.graph.node])
 
+    def test_if_branch_keeps_noop_that_forwards_an_outer_tensor(self):
+        """ONNX requires a branch output to be produced in the branch, so its only node can not be erased."""
+        noops = {
+            "Reshape": helper.make_node("Reshape", ["H", "shape"], ["E"]),
+            "Cast": helper.make_node("Cast", ["H"], ["E"], to=TensorProto.FLOAT),
+            "Mul": helper.make_node("Mul", ["one", "H"], ["E"]),
+            "Slice": helper.make_node("Slice", ["H", "start", "end", "start"], ["E"]),
+            "Concat": helper.make_node("Concat", ["H"], ["E"], axis=0),
+        }
+        for op, noop in noops.items():
+            with self.subTest(op=op):
+                then_branch = helper.make_graph(
+                    [helper.make_node("Neg", ["H"], ["T"])],
+                    "then",
+                    [],
+                    [helper.make_tensor_value_info("T", TensorProto.FLOAT, [2, 3])],
+                )
+                else_branch = helper.make_graph(
+                    [noop], "else", [], [helper.make_tensor_value_info("E", TensorProto.FLOAT, [2, 3])]
+                )
+                model = make_model(
+                    "if-noop-branch",
+                    [
+                        helper.make_node("Abs", ["X"], ["H"]),
+                        helper.make_node("ReduceMax", ["X"], ["M"], keepdims=0),
+                        helper.make_node("Greater", ["M", "zero"], ["cond"]),
+                        helper.make_node("If", ["cond"], ["Y"], then_branch=then_branch, else_branch=else_branch),
+                    ],
+                    [("X", [2, 3])],
+                    [("Y", TensorProto.FLOAT, [2, 3])],
+                    {
+                        "shape": np.array([2, 3], dtype=np.int64),
+                        "one": np.array(1, dtype=np.float32),
+                        "zero": np.array(0, dtype=np.float32),
+                        "start": np.array([0], dtype=np.int64),
+                        "end": np.array([2], dtype=np.int64),
+                    },
+                )
+                data = np.arange(1, 7, dtype=np.float32).reshape(2, 3)
+                self.assert_slim_preserves(model, {"X": -data})
+                self.assert_slim_preserves(model, {"X": data})
+
     def test_subexpression_elimination_keeps_independent_random_draws(self):
         # Two RandomNormalLike nodes on the same input are two independent samples.
         shape = [1, 8]

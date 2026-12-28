@@ -18,6 +18,8 @@ def dead_node_elimination(graph, is_subgraph=False):
         dead_node_elimination(subgraph, is_subgraph=True)
 
     for node in graph.nodes:
+        if is_subgraph and forwards_outer_tensor(node, graph):
+            continue
         if node.op in {"Identity", "Dropout"}:
             if not is_subgraph:
                 node.erase()
@@ -164,6 +166,18 @@ def dead_node_elimination(graph, is_subgraph=False):
             if mode is None:
                 node.attrs["mode"] = "nearest"
                 logger.debug(f"setting mode to nearest for {node.op} op: {node.name} since it is not set")
+
+
+def forwards_outer_tensor(node, subgraph):
+    """Return True if a node links a tensor of an outer graph to an output of the subgraph.
+
+    ONNX requires every subgraph output to be produced inside the subgraph, so such a node is kept even when it does
+    not change its input.
+    """
+    if not any(node_output is output for node_output in node.outputs for output in subgraph.outputs):
+        return False
+    data = next((input for input in node.inputs if isinstance(input, Variable)), None)
+    return data is not None and not any(output is data for other in subgraph.nodes for output in other.outputs)
 
 
 def check_shape(shapes):

@@ -4,6 +4,7 @@
 """Shape handler for Slice operator."""
 
 import logging
+import math
 
 import numpy as np
 import sympy
@@ -179,11 +180,22 @@ class SliceHandler(ShapeHandler):
             and steps is not None
             and len(steps) == 1
         ):
-            input_sympy_data = ctx.sympy_data_[node.input[0]]
-            if type(input_sympy_data) == list or (
-                type(input_sympy_data) == np.array and len(input_sympy_data.shape) == 1
-            ):
-                ctx.sympy_data_[node.output[0]] = input_sympy_data[starts[0] : ends[0] : steps[0]]
+            data = ctx.sympy_data_[node.input[0]]
+            if not isinstance(data, (list, np.ndarray)):
+                return
+            selection = slice(starts[0], ends[0], steps[0])
+            shape = ctx.get_shape(node, 0)
+            if not shape:
+                return
+            if len(shape) == 1:
+                ctx.sympy_data_[node.output[0]] = data[selection]
+            elif all(is_literal(dim) for dim in shape):
+                # Reshape passes symbolic values on as a flat list. Slice whole
+                # rows along axis 0 before flattening for the next handler.
+                values = np.asarray(data, dtype=object)
+                if values.size == math.prod(shape):
+                    rows = values.reshape(tuple(map(int, shape)))
+                    ctx.sympy_data_[node.output[0]] = rows[selection].flatten().tolist()
 
 
 register_shape_handler(SliceHandler())

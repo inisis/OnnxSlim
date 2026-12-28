@@ -395,6 +395,95 @@ class TestShapeFolding:
         assert len(slice_nodes) == 0, "Slice node should be folded"
 
 
+@pytest.mark.parametrize("end_pad", [-1, 0])
+def test_reverse_pad_rows_without_onnxruntime(monkeypatch, end_pad):
+    """DiffSinger builds ONNX pads by reversing rows of (begin, end) pairs."""
+    import sys
+
+    import onnxruntime as ort
+    from onnx import TensorProto, helper, numpy_helper
+
+    from onnxslim import slim
+
+    def tensor(name, values):
+        return numpy_helper.from_array(np.asarray(values, dtype=np.int64), name)
+
+    nodes = [
+        helper.make_node("ConstantOfShape", ["size"], ["zeros"], value=tensor("zero", [0])),
+        helper.make_node("Concat", ["pair", "zeros"], ["flat"], axis=0),
+        helper.make_node("Reshape", ["flat", "matrix"], ["rows"]),
+        helper.make_node("Slice", ["rows", "start", "end", "axis", "step"], ["reversed"]),
+        helper.make_node("Transpose", ["reversed"], ["cols"], perm=[1, 0]),
+        helper.make_node("Reshape", ["cols", "vector"], ["pads"]),
+        helper.make_node("Pad", ["data", "pads"], ["result"]),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "reverse_pad_rows",
+        [helper.make_tensor_value_info("data", TensorProto.FLOAT, [1, 4])],
+        [helper.make_tensor_value_info("result", TensorProto.FLOAT, [1, 5 + end_pad])],
+        [
+            tensor("size", [2]),
+            tensor("pair", [1, end_pad]),
+            tensor("matrix", [-1, 2]),
+            tensor("start", [-1]),
+            tensor("end", [-np.iinfo(np.int64).max]),
+            tensor("axis", [0]),
+            tensor("step", [-1]),
+            tensor("vector", [-1]),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=9)
+    # Block runtime folding during simplification, then use ORT to check the result.
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "onnxruntime", None)
+        simplified = slim(model)
+
+    session = ort.InferenceSession(simplified.SerializeToString(), providers=["CPUExecutionProvider"])
+    result = session.run(None, {"data": np.array([[1, 2, 3, 4]], dtype=np.float32)})[0]
+    np.testing.assert_array_equal(result, [[0, 1, 2, 3, 4][: 5 + end_pad]])
+
+
+def test_merge_after_folding_pad_vector_without_onnxruntime(monkeypatch):
+    """A second model may reuse a name from the original padding subgraph."""
+    import sys
+
+    from onnx import TensorProto, helper, numpy_helper
+
+    def tensor(name, values):
+        return numpy_helper.from_array(np.asarray(values, dtype=np.int64), name)
+
+    shared = "/Constant_1_output_0"
+    graph = helper.make_graph(
+        [
+            helper.make_node("ConstantOfShape", ["size"], ["zeros"], value=tensor("zero", [0])),
+            helper.make_node("Concat", [shared, "zeros"], ["pads"], axis=0),
+            helper.make_node("Pad", ["x", "pads"], ["y"]),
+        ],
+        "pre",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 2, 3])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 2, 4])],
+        [tensor("size", [2]), tensor(shared, [0, 0, 1, 0])],
+    )
+    pre = gs.import_onnx(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)]))
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    pre.fold_constants().cleanup()
+    pre = gs.export_onnx(pre)
+    post = helper.make_graph(
+        [
+            helper.make_node("Constant", [], [shared], value=helper.make_tensor("max", TensorProto.FLOAT, [], [12.0])),
+            helper.make_node("Clip", ["y", "", shared], ["z"]),
+        ],
+        "post",
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 2, 4])],
+        [helper.make_tensor_value_info("z", TensorProto.FLOAT, [1, 2, 4])],
+    )
+    merged = onnx.compose.merge_graphs(pre.graph, post, io_map=[("y", "y")])
+    onnx.checker.check_model(helper.make_model(merged, opset_imports=[helper.make_opsetid("", 17)]))
+    pads = next(t for t in merged.initializer if t.name == "pads")
+    np.testing.assert_array_equal(numpy_helper.to_array(pads), [0, 0, 1, 0, 0, 0])
+
+
 if __name__ == "__main__":
     import sys
 

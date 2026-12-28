@@ -306,6 +306,41 @@ class TestGraphValidityRegressions(unittest.TestCase):
         produced = {name for node in optimized.graph.node for name in node.output}
         self.assertTrue({"A", "D"}.issubset(produced))
 
+    def test_reshape_shared_with_transpose_keeps_its_output(self):
+        """A Transpose turned into a Reshape still reads the tensor that the other branch would fuse away."""
+        model = make_model(
+            "reshape-shared-with-transpose",
+            [
+                helper.make_node("Reshape", ["X", "shape"], ["R"]),
+                helper.make_node("Reshape", ["R", "flat"], ["Y"]),
+                helper.make_node("Transpose", ["R"], ["Z"], perm=[1, 0, 2]),
+            ],
+            [("X", [2, 3, 4])],
+            [("Y", TensorProto.FLOAT, [24]), ("Z", TensorProto.FLOAT, [1, 6, 4])],
+            {"shape": np.array([6, 1, 4], dtype=np.int64), "flat": np.array([-1], dtype=np.int64)},
+        )
+        self.assert_slim_preserves(model, {"X": np.arange(24, dtype=np.float32).reshape(2, 3, 4)})
+
+    def test_conv_shared_with_transpose_keeps_its_output(self):
+        model = make_model(
+            "conv-shared-with-transpose",
+            [
+                helper.make_node("Conv", ["X", "W"], ["C"]),
+                helper.make_node("Mul", ["C", "scale"], ["Y"]),
+                helper.make_node("Transpose", ["C"], ["T"], perm=[1, 0, 2, 3]),
+                helper.make_node("Reshape", ["T", "flat"], ["F"]),
+                helper.make_node("Relu", ["F"], ["Z"]),
+            ],
+            [("X", [1, 2, 4, 4])],
+            [("Y", TensorProto.FLOAT, [1, 3, 4, 4]), ("Z", TensorProto.FLOAT, [48])],
+            {
+                "W": np.arange(6, dtype=np.float32).reshape(3, 2, 1, 1),
+                "scale": np.array([2, 3, 4], dtype=np.float32).reshape(1, 3, 1, 1),
+                "flat": np.array([-1], dtype=np.int64),
+            },
+        )
+        self.assert_slim_preserves(model, {"X": np.arange(32, dtype=np.float32).reshape(1, 2, 4, 4)})
+
     def test_constant_folding_keeps_random_nodes(self):
         probs = np.full((1, 8), 0.5, dtype=np.float32)
         cases = [

@@ -25,6 +25,45 @@ from onnxslim.core.pattern.fusion.reduce import ReducePatternMatcher
 
 
 class TestFusionPatterns(unittest.TestCase):
+    def test_conv_activation_bn_partial_fusion(self):
+        """Conv -> [Leaky]Relu -> BN keeps only an Add when the BN scale is non-negative."""
+        rng = np.random.default_rng(0)
+        x = rng.standard_normal((2, 3, 8, 8)).astype(np.float32)
+        cases = [
+            ("Relu", {}, [0.5, 0.0, 2.0, 1.5], True, True),
+            ("LeakyRelu", {"alpha": 0.2}, [0.5, 1.0, 2.0, 1.5], False, True),
+            ("Relu", {}, [0.5, -1.0, 2.0, 1.5], True, False),
+        ]
+        for activation, attrs, scale, has_bias, fused in cases:
+            with self.subTest(activation=activation, scale=scale):
+                values = {"w": rng.standard_normal((4, 3, 3, 3))}
+                if has_bias:
+                    values["b"] = rng.standard_normal(4)
+                values.update(scale=np.array(scale), bias=rng.standard_normal(4))
+                values.update(mean=rng.standard_normal(4), var=rng.random(4) + 0.1)
+                nodes = [
+                    helper.make_node("Conv", ["x", "w", "b"] if has_bias else ["x", "w"], ["c"]),
+                    helper.make_node(activation, ["c"], ["a"], **attrs),
+                    helper.make_node("BatchNormalization", ["a", "scale", "bias", "mean", "var"], ["y"]),
+                ]
+                graph = helper.make_graph(
+                    nodes,
+                    "conv_act_bn",
+                    [helper.make_tensor_value_info("x", TensorProto.FLOAT, list(x.shape))],
+                    [helper.make_tensor_value_info("y", TensorProto.FLOAT, [2, 4, 6, 6])],
+                    [numpy_helper.from_array(v.astype(np.float32), name=k) for k, v in values.items()],
+                )
+                model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+
+                slimmed = onnxslim.slim(model)
+
+                ops = [node.op_type for node in slimmed.graph.node]
+                expected_last = "Add" if fused else "BatchNormalization"
+                self.assertEqual(ops, ["Conv", activation, expected_last])
+                expected = ReferenceEvaluator(model).run(None, {"x": x})[0]
+                actual = ReferenceEvaluator(slimmed).run(None, {"x": x})[0]
+                np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
+
     def test_convmul_pattern(self):
         # Test the ConvMul pattern matcher
         matcher = ConvMulMatcher(1)

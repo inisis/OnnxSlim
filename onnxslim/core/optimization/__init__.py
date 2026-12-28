@@ -118,7 +118,9 @@ def graph_fusion(graph: Graph, fusion_patterns: dict, is_subgraph=False):
 def find_matches(graph: Graph, fusion_patterns: dict):
     """Find matching patterns in the graph based on provided fusion patterns."""
     match_map = {}
-    graph_output_ids = {id(output) for output in graph.outputs}
+    # Tensors that a rewrite must not detach from their producer: the graph outputs and the inputs of the
+    # replacement nodes found so far, which are only added to the graph once every match is collected.
+    observed_ids = {id(output) for output in graph.outputs}
 
     counter = Counter()
     for node in reversed(graph.nodes):
@@ -129,9 +131,9 @@ def find_matches(graph: Graph, fusion_patterns: dict):
                         continue
                     match = pattern_matcher.match(node)
                     if match:
-                        if pattern_matcher.has_intermediate_graph_output(graph_output_ids):
+                        if pattern_matcher.has_intermediate_graph_output(observed_ids):
                             logger.debug(
-                                f"skipping pattern {layer_type}: an intermediate tensor is a graph output"
+                                f"skipping pattern {layer_type}: an intermediate tensor is used elsewhere"
                             )
                             continue
                         match_case = pattern_matcher.rewrite(opset=graph.opset)
@@ -142,6 +144,7 @@ def find_matches(graph: Graph, fusion_patterns: dict):
                             if "name" not in match:
                                 match.update({"name": f"{layer_type.lower()}_{counter[layer_type]}"})
                             counter.update([layer_type])
+                            observed_ids.update(id(tensor) for tensor in match["inputs"])
                         match_map.update(match_case)
                         break
 

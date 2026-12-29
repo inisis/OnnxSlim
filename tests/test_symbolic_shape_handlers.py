@@ -747,10 +747,16 @@ def test_slim_still_folds_flatten_after_ceil_mode_pool_with_known_size(op_type):
         (2**63 - 1, 0, -1),
         (-1, -(2**63), -1),
         (-4, -(2**63), -2),
+        (2**31 - 1, 2**31 - 1, -1),
+        (2**63 - 1, 2**63 - 1, -1),
+        (-2, 2**63 - 1, -1),
     ],
 )
 def test_slim_slices_a_symbolic_axis_like_onnxruntime(start, end, step):
-    """A start or end outside the axis is moved to its first or last element."""
+    """A start or end outside the axis is moved to its first or last element.
+
+    Going backwards, the largest integer as the end means that the slice runs to the first element.
+    """
     import onnxruntime as ort
 
     model = helper.make_model(
@@ -805,6 +811,30 @@ def test_slice_to_the_end_keeps_simple_sizes(start, expected):
     )
 
     assert output_shape(model) == [expected]
+
+
+@pytest.mark.parametrize("start, end, expected", [(2**31 - 1, 2**31 - 1, 5), (2**63 - 1, 2**63 - 1, 5), (-7, -7, 1)])
+def test_slice_backwards_over_a_known_axis_like_onnxruntime(start, end, expected):
+    import onnxruntime as ort
+
+    model = helper.make_model(
+        helper.make_graph(
+            [helper.make_node("Slice", ["x", "start", "end", "axis", "step"], ["y"])],
+            "slice-backwards",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 5])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None, None])],
+            [
+                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+                for name, value in (("start", start), ("end", end), ("axis", 1), ("step", -1))
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+        ir_version=8,
+    )
+
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    assert session.run(None, {"x": np.zeros((2, 5), dtype=np.float32)})[0].shape == (2, expected)
+    assert output_shape(model) == ["N", expected]
 
 
 def test_pad_18_applies_pads_in_explicit_axis_order():

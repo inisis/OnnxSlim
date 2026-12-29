@@ -103,6 +103,13 @@ class SliceHandler(ShapeHandler):
             axes = as_list(axes, keep_none=True)
             steps = as_list(steps, keep_none=True)
 
+        if ends is not None and steps is not None:
+            # Going backwards, ONNX Runtime reads the largest integer as an open end, not as the end of the axis
+            ends = [
+                -ctx.int_max_ if is_literal(t) and t < 0 and is_literal(e) and e in (2**31 - 1, 2**63 - 1) else e
+                for e, t in zip(ends, steps)
+            ]
+
         new_sympy_shape = ctx.get_sympy_shape(node, 0)
         if starts is None or ends is None:
             if axes is None:
@@ -115,7 +122,9 @@ class SliceHandler(ShapeHandler):
         else:
             for i, s, e, t in zip(axes, starts, ends, steps):
                 if all(is_literal(value) for value in (new_sympy_shape[i], s, e, t)):
-                    start, stop, step = slice(int(s), int(e), int(t)).indices(int(new_sympy_shape[i]))
+                    size = int(new_sympy_shape[i])
+                    # Python drops a start before the axis when going backwards, ONNX moves it to the first element
+                    start, stop, step = slice(max(int(s), -size), int(e), int(t)).indices(size)
                     new_sympy_shape[i] = len(range(start, stop, step))
                     continue
 

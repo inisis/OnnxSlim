@@ -171,7 +171,13 @@ class SynchronizedList(list):
 
     def _remove_from_elem(self, elem):
         """Remove the parent_obj from the list attribute defined by field_name in the provided elem object."""
-        list.remove(getattr(elem, self.field_name), self.parent_obj)
+        # Nodes and constants compare by content, so list.remove() could drop a different object that is equal.
+        linked = getattr(elem, self.field_name)
+        for index, obj in enumerate(linked):
+            if obj is self.parent_obj:
+                list.pop(linked, index)
+                return
+        raise ValueError(f"{self.parent_obj} is not linked to {elem}")
 
     def __delitem__(self, index):
         """Remove the element at the specified index and update the corresponding list attribute in the parent

@@ -200,6 +200,7 @@ def test_reduce_sum_with_omitted_axes_placeholder():
     "length,attrs,expected",
     [
         (1, {"keepdims": 0}, None),
+        (1, {"keepdims": 1}, None),
         (0, {"keepdims": 0}, []),
         (0, {}, [1, 1, 1]),
         (0, {"noop_with_empty_axes": 1, "keepdims": 0}, ["N", 3, "H"]),
@@ -231,12 +232,29 @@ def test_reduce_sum_with_runtime_axes(length, attrs, expected):
     assert reduced.type.tensor_type.HasField("shape")
     dims = value_info_shape(reduced)
     if expected is None:
-        assert len(dims) == 2 and all(isinstance(d, str) and d for d in dims)
-        assert dims[0] != dims[1]
+        assert len(dims) == (3 if attrs["keepdims"] else 2)
+        assert all(isinstance(d, str) and d for d in dims)
+        assert len(set(dims)) == len(dims)
         assert set(dims).isdisjoint({"N", "H"})
     else:
         assert dims == expected
     assert [value_info_shape(out) for out in inferred.graph.output] == [[len(dims)], ["3*N", "H"]]
+
+
+def test_reduce_sum_with_multiple_runtime_axes_falls_back_to_onnx():
+    # The axes length alone doesn't tell us which dimension survives.
+    graph = helper.make_graph(
+        [helper.make_node("ReduceSum", ["X", "axes"], ["Y"], keepdims=0)],
+        "ReduceSum",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H"]),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [2]),
+        ],
+        [helper.make_tensor_value_info("Y", TensorProto.FLOAT, ["R"])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    onnx.checker.check_model(model, full_check=True)
+    assert output_shape(model) == onnx_output_shape(model) == ["R"]
 
 
 def reduce_prod_model(inputs, output_shape, axes_input=None, axes_length=2, opset=18, **attrs):

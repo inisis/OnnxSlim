@@ -1,4 +1,5 @@
 from .concat_reshape import *
+from .convactbn import *
 from .convadd import *
 from .convbn import *
 from .convmul import *

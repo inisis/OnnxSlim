@@ -108,6 +108,8 @@ class PatternMatcher:
     # opsets so opset-agnostic matchers don't need to set them.
     min_opset: int = 1
     max_opset: Optional[int] = None
+    # Tensor names taken anywhere in the model, set by the fusion pass before a rewrite.
+    used_names: Optional[set] = None
 
     def __init__(self, pattern, priority):
         """Initialize the PatternMatcher with a given pattern and priority, and prepare node references and output

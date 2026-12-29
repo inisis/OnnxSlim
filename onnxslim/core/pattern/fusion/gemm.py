@@ -284,7 +284,8 @@ class GemmMulPatternMatcher(PatternMatcher):
                     gemm_bias_fused_constant = gs.Constant(output_name + "_bias_fused", values=gemm_bias_fused)
                     gemm_node.inputs[2] = gemm_bias_fused_constant
 
-                mul_node.replace_all_uses_with(reshape_node)
+                # Reshape takes over the Mul output, which a fusion found earlier in this pass may already read.
+                mul_node.erase(mul_node.inputs.index(reshape_node.outputs[0]))
 
         return match_case
 
@@ -367,6 +368,7 @@ class GemmAddPatternMatcher(PatternMatcher):
                 else:
                     return match_case
 
-            add_node.replace_all_uses_with(reshape_node)
+            # Reshape takes over the Add output, which a fusion found earlier in this pass may already read.
+            add_node.erase(add_node.inputs.index(reshape_node.outputs[0]))
 
         return match_case

@@ -644,9 +644,9 @@ def equal_where_model(first, second, picked, other):
     )
 
 
-@pytest.mark.parametrize("second", ["four", "rows"])
-def test_slim_keeps_equal_on_sizes_that_may_match(second):
-    """Two sizes can be equal at runtime although their symbolic expressions differ."""
+@pytest.mark.parametrize("second, matching_shape", [("four", (4, 4)), ("rows", (4, 4)), ("zero", (3, 0))])
+def test_slim_keeps_equal_on_sizes_that_may_match(second, matching_shape):
+    """Two sizes can be equal at runtime although their symbolic expressions differ. A size can also be zero."""
     import onnxruntime as ort
 
     model = equal_where_model("columns", second, "one", "columns")
@@ -656,7 +656,7 @@ def test_slim_keeps_equal_on_sizes_that_may_match(second):
         for m in (model, onnxslim.slim(copy.deepcopy(model)))
     )
 
-    for shape, size in (((4, 4), 1), ((3, 5), 5)):
+    for shape, size in ((matching_shape, 1), ((3, 5), 5)):
         feeds = {"x": np.zeros(shape, dtype=np.float32)}
         assert original.run(None, feeds)[0].shape == (size,)
         assert slimmed.run(None, feeds)[0].shape == (size,)

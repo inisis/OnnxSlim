@@ -24,7 +24,9 @@ def infer_symbolic_compute_ops(node, ctx):
             lambda e: isinstance(e, FloorDiv) and e.base.is_nonnegative and e.divisor.is_positive,
             lambda e: sympy.Dummy(integer=True, nonnegative=True),
         )
-        return difference.is_zero
+        # Input dimensions are declared positive, but ONNX allows a size of zero
+        sizes = {s: sympy.Dummy(integer=True, nonnegative=True) for s in difference.free_symbols if s.is_positive}
+        return difference.subs(sizes).is_zero
 
     funcs = {
         "Add": lambda l: l[0] + l[1],

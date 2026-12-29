@@ -432,6 +432,28 @@ class TestGraphValidityRegressions(unittest.TestCase):
         # Other passes inline an If with a constant condition. The sampling node must survive.
         self.assertIn("RandomNormal", [node.op_type for node in optimized.graph.node])
 
+    def test_constant_attributes_keep_their_output_type(self):
+        """value_float(s) is float32 and value_ints is int64, also when the model does not store the type."""
+        for attribute, value, attribute_type, op_type, input_shape, output_shape in (
+            ("value_float", 0.5, onnx.AttributeProto.FLOAT, "Mul", ["N", 2], ["N", 2]),
+            ("value_floats", [0.5, 2.0], onnx.AttributeProto.FLOATS, "Mul", ["N", 2], ["N", 2]),
+            ("value_ints", [], onnx.AttributeProto.INTS, "Reshape", [1, 1], []),
+        ):
+            with self.subTest(attribute=attribute, value=value):
+                constant = helper.make_node("Constant", [], ["C"])
+                constant.attribute.append(helper.make_attribute(attribute, value, attr_type=attribute_type))
+                model = make_model(
+                    "constant-attribute-type",
+                    [constant, helper.make_node(op_type, ["X", "C"], ["Y"])],
+                    [("X", input_shape)],
+                    [("Y", TensorProto.FLOAT, output_shape)],
+                    {},
+                )
+                feed_shape = [3 if dim == "N" else dim for dim in input_shape]
+                feeds = {"X": np.arange(np.prod(feed_shape), dtype=np.float32).reshape(feed_shape)}
+                optimized = self.assert_slim_preserves(model, feeds)
+                self.assertNotIn("Constant", [node.op_type for node in optimized.graph.node])
+
     def test_if_branch_keeps_noop_that_forwards_an_outer_tensor(self):
         """ONNX requires a branch output to be produced in the branch, so its only node can not be erased."""
         noops = {

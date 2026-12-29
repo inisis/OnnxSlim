@@ -196,6 +196,49 @@ def test_reduce_sum_with_omitted_axes_placeholder():
         assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
 
 
+@pytest.mark.parametrize(
+    "length,attrs,expected",
+    [
+        (1, {"keepdims": 0}, None),
+        (0, {"keepdims": 0}, []),
+        (0, {}, [1, 1, 1]),
+        (0, {"noop_with_empty_axes": 1, "keepdims": 0}, ["N", 3, "H"]),
+    ],
+)
+def test_reduce_sum_with_runtime_axes(length, attrs, expected):
+    graph = helper.make_graph(
+        [
+            helper.make_node("Flatten", ["X"], ["Z"], axis=2),
+            helper.make_node("ReduceSum", ["X", "axes"], ["Y"], **attrs),
+            helper.make_node("Shape", ["Y"], ["S"]),
+        ],
+        "ReduceSum",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H"]),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [length]),
+        ],
+        [
+            helper.make_tensor_value_info("S", TensorProto.INT64, [None]),
+            helper.make_tensor_value_info("Z", TensorProto.FLOAT, [None, None]),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    onnx.checker.check_model(model, full_check=True)
+    inferred = shape_infer(model)
+    onnx.checker.check_model(inferred, full_check=True)
+    # No rank is declared for the intermediate result.
+    reduced = next(vi for vi in inferred.graph.value_info if vi.name == "Y")
+    assert reduced.type.tensor_type.HasField("shape")
+    dims = value_info_shape(reduced)
+    if expected is None:
+        assert len(dims) == 2 and all(isinstance(d, str) and d for d in dims)
+        assert dims[0] != dims[1]
+        assert set(dims).isdisjoint({"N", "H"})
+    else:
+        assert dims == expected
+    assert [value_info_shape(out) for out in inferred.graph.output] == [[len(dims)], ["3*N", "H"]]
+
+
 def reduce_prod_model(inputs, output_shape, axes_input=None, axes_length=2, opset=18, **attrs):
     """Build a ReduceProd model whose Flatten branch only stays symbolic without a whole-graph fallback."""
     graph_inputs = [helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H", 5])]

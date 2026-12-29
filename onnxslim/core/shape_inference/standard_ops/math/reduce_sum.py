@@ -23,17 +23,28 @@ class ReduceSumHandler(ShapeHandler):
         if get_opset(ctx.out_mp_) >= 13 and len(node.input) > 1 and node.input[1]:
             axes = ctx.try_get_value(node, 1)
             vi = ctx.known_vi_[node.output[0]]
+            shape = ctx.get_shape(node, 0)
+            axes_shape = ctx.try_get_shape(node, 1) if axes is None else None
+            # A zero-length input can only contain the empty list, even at runtime.
+            if axes_shape == [0] and shape is not None:
+                axes = []
             if axes is None:
-                assert keep_dims
+                if keep_dims:
+                    rank = len(shape)
+                else:
+                    # Multiple entries may refer to the same axis. Keep the native
+                    # fallback unless exactly one dimension is removed.
+                    if axes_shape != [1] or not shape:
+                        raise AssertionError("Cannot determine ReduceSum output rank from runtime axes")
+                    rank = len(shape) - 1
                 vi.CopyFrom(
                     helper.make_tensor_value_info(
                         node.output[0],
                         ctx.known_vi_[node.input[0]].type.tensor_type.elem_type,
-                        get_shape_from_sympy_shape(ctx.new_symbolic_shape(ctx.get_shape_rank(node, 0), node)),
+                        get_shape_from_sympy_shape(ctx.new_symbolic_shape(rank, node)),
                     )
                 )
             else:
-                shape = ctx.get_shape(node, 0)
                 output_shape = []
                 axes = [handle_negative_axis(a, len(shape)) for a in axes]
                 if not axes and not get_attribute(node, "noop_with_empty_axes", 0):

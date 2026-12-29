@@ -7,6 +7,9 @@ from onnxslim.core.pattern.registry import register_fusion_pattern
 
 @register_fusion_pattern(priority=1)
 class ConvReluBatchNormMatcher(PatternMatcher):
+    # The generated Add relies on the multidirectional broadcasting introduced in opset 7.
+    min_opset = 7
+
     def __init__(self, priority):
         """Initializes the ConvReluBatchNormMatcher for partially fusing Conv, Relu and BatchNormalization layers."""
         pattern = Pattern(

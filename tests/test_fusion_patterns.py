@@ -154,6 +154,26 @@ class TestFusionPatterns(unittest.TestCase):
                 for result, reference in zip(actual, expected):
                     np.testing.assert_allclose(result, reference, rtol=1e-5)
 
+    def test_conv_activation_bn_skips_opset6(self):
+        """Fusion is skipped before opset 7, where the Add lacks multidirectional broadcasting."""
+        for activation in ("Relu", "LeakyRelu"):
+            with self.subTest(activation=activation):
+                values = {"w": [[[[2]]]], "scale": [2], "bias": [1], "mean": [0.5], "var": [1]}
+                model = _conv_act_bn_model(
+                    activation,
+                    {name: np.array(value, dtype=np.float32) for name, value in values.items()},
+                    TensorProto.FLOAT,
+                )
+                model.opset_import[0].version = 6
+                model.graph.node[-1].attribute.append(helper.make_attribute("is_test", 1))
+                onnx.checker.check_model(model, full_check=True)
+
+                slimmed = onnxslim.slim(model)
+
+                onnx.checker.check_model(slimmed, full_check=True)
+                ops = [node.op_type for node in slimmed.graph.node]
+                self.assertEqual(ops, ["Conv", activation, "BatchNormalization"])
+
     def test_convmul_pattern(self):
         # Test the ConvMul pattern matcher
         matcher = ConvMulMatcher(1)

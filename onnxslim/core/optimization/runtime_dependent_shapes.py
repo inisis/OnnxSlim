@@ -2,7 +2,7 @@ import onnxslim.third_party.onnx_graphsurgeon as gs
 
 
 def forget_runtime_dependent_shapes(graph, forgotten=None):
-    """Forget stored sizes of ceil_mode pooling that differ between runtime versions, and all shapes computed from them.
+    """Forget stored pooling sizes that differ between runtime versions, and all shapes computed from them.
 
     Shape inference keeps such a size unknown, but a model can already store one in its value info. The nodes of
     `graph` must be sorted.
@@ -25,13 +25,16 @@ def forget_runtime_dependent_shapes(graph, forgotten=None):
 
 
 def _has_runtime_dependent_size(node):
-    """Return True if a pooling output stores a size for which the last window would start in the end padding."""
-    if node.op not in {"MaxPool", "AveragePool", "LpPool"} or not node.attrs.get("ceil_mode", 0):
+    """Return True if ONNX and the ONNX Runtime versions can disagree about the output size of a pooling node.
+
+    An input size that is not known counts as one they disagree about, if the attributes allow such a size.
+    """
+    if node.op not in {"MaxPool", "AveragePool", "LpPool"}:
         return False
-    if node.attrs.get("auto_pad", "NOTSET") != "NOTSET":
-        return False
-    input_shape, output_shape = node.inputs[0].shape, node.outputs[0].shape
-    if input_shape is None or output_shape is None:
+    ceil_mode = node.attrs.get("ceil_mode", 0)
+    auto_pad = node.attrs.get("auto_pad", "NOTSET")
+    same = auto_pad.startswith("SAME")
+    if not same and not (ceil_mode and auto_pad == "NOTSET"):
         return False
 
     kernel_shape = node.attrs["kernel_shape"]
@@ -39,12 +42,25 @@ def _has_runtime_dependent_size(node):
     strides = node.attrs.get("strides", [1] * rank)
     dilations = node.attrs.get("dilations", [1] * rank)
     pads = node.attrs.get("pads", [0] * (2 * rank))
+    input_shape = node.inputs[0].shape or [None] * (rank + 2)
     for i in range(rank):
-        size = input_shape[i + 2]
-        if not isinstance(size, int) or not isinstance(output_shape[i + 2], int):
+        size = input_shape[i + 2] if isinstance(input_shape[i + 2], int) else None
+        if same:
+            # ONNX Runtime pads for the undilated kernel, so dilation shrinks the output
+            extra = (kernel_shape[i] - 1) * (dilations[i] - 1)
+            if extra >= strides[i]:
+                return True
+            # Less than one stride only matters when rounding down, and an output of one element stays as it is
+            if extra and not ceil_mode and (size is None or size > strides[i]):
+                return True
             continue
-        span = size + pads[i] + pads[i + rank] - (kernel_shape[i] - 1) * dilations[i] - 1
-        last_window_start = -(-span // strides[i]) * strides[i]
-        if last_window_start >= size + pads[i]:
+        dilated_kernel = (kernel_shape[i] - 1) * dilations[i] + 1
+        if strides[i] + pads[i + rank] <= dilated_kernel:
+            continue
+        # The last window can start in the end padding. ONNX and older ONNX Runtime versions count it.
+        if size is None:
+            return True
+        span = size + pads[i] + pads[i + rank] - dilated_kernel
+        if -(-span // strides[i]) * strides[i] >= size + pads[i]:
             return True
     return False

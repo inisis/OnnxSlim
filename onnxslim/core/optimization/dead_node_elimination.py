@@ -21,7 +21,7 @@ def dead_node_elimination(graph, is_subgraph=False):
         if is_subgraph and forwards_outer_tensor(node, graph):
             continue
         if node.op in {"Identity", "Dropout"}:
-            if not is_subgraph:
+            if not is_subgraph and (node.op == "Identity" or is_noop_dropout(node, graph)):
                 node.erase()
                 logger.debug(f"removing {node.op} op: {node.name}")
         elif node.op == "Pad":
@@ -166,6 +166,21 @@ def dead_node_elimination(graph, is_subgraph=False):
             if mode is None:
                 node.attrs["mode"] = "nearest"
                 logger.debug(f"setting mode to nearest for {node.op} op: {node.name} since it is not set")
+
+
+def is_noop_dropout(node, graph):
+    """Only the data output of an inference-mode Dropout is an identity."""
+    if len(node.outputs) > 1:
+        mask = node.outputs[1]
+        if mask.outputs or any(mask is output for output in graph.outputs):
+            return False
+
+    if graph.opset < 7:
+        return bool(node.attrs.get("is_test", 0))
+    if len(node.inputs) < 3 or node.inputs[2].is_empty():
+        return True
+    training_mode = node.inputs[2]
+    return isinstance(training_mode, Constant) and not training_mode.values.item()
 
 
 def forwards_outer_tensor(node, subgraph):

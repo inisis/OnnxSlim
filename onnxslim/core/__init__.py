@@ -10,7 +10,7 @@ import onnx
 from onnx import checker
 
 import onnxslim.third_party.onnx_graphsurgeon as gs
-from onnxslim.core.optimization import OptimizationSettings, optimize_model
+from onnxslim.core.optimization import OptimizationSettings, forget_runtime_dependent_shapes, optimize_model
 from onnxslim.third_party.onnx_graphsurgeon.exporters.onnx_exporter import dtype_to_onnx
 from onnxslim.third_party.onnx_graphsurgeon.ir.tensor import Constant
 from onnxslim.third_party.symbolic_shape_infer import SymbolicShapeInference
@@ -161,6 +161,7 @@ def optimize(
     """Optimize the given ONNX model with options to skip specific fusion patterns and return the optimized model."""
     logger.debug("Start converting model to gs.")
     graph = gs.import_onnx(model).toposort()
+    forget_runtime_dependent_shapes(graph)
     logger.debug("Finish converting model to gs.")
     if OptimizationSettings.constant_folding:
         logger.debug("Start constant folding.")

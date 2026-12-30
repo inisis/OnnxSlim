@@ -152,6 +152,14 @@ def convert_to_onnx_attr_type(any_type):
     G_LOGGER.warning(f"Unable to convert {any_type} into an ONNX AttributeType")
 
 
+def _identity_index(items, obj):
+    """Return the index of obj itself: nodes and constants compare by content, so list.index() could find another."""
+    for index, item in enumerate(items):
+        if item is obj:
+            return index
+    raise ValueError(f"{obj} is not in the list")
+
+
 # Special type of list that synchronizes contents with another list.
 # Concrete example: Assume some node, n, contains an input tensor, t. If we remove t from n.inputs,
 # we also need to remove n from t.outputs. To avoid having to do this manually, we use SynchronizedList,
@@ -171,13 +179,8 @@ class SynchronizedList(list):
 
     def _remove_from_elem(self, elem):
         """Remove the parent_obj from the list attribute defined by field_name in the provided elem object."""
-        # Nodes and constants compare by content, so list.remove() could drop a different object that is equal.
         linked = getattr(elem, self.field_name)
-        for index, obj in enumerate(linked):
-            if obj is self.parent_obj:
-                list.pop(linked, index)
-                return
-        raise ValueError(f"{self.parent_obj} is not linked to {elem}")
+        list.pop(linked, _identity_index(linked, self.parent_obj))
 
     def __delitem__(self, index):
         """Remove the element at the specified index and update the corresponding list attribute in the parent
@@ -214,8 +217,7 @@ class SynchronizedList(list):
 
     def remove(self, x):
         """Remove an element from the list and update the parent object's corresponding list attribute."""
-        super().remove(x)
-        self._remove_from_elem(x)
+        del self[_identity_index(self, x)]
 
     def pop(self, i=-1):
         """Remove and return the element at index i (default last) from the list and update the parent object's

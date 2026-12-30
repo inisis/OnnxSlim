@@ -371,6 +371,20 @@ class TestGraphValidityRegressions(unittest.TestCase):
         optimized = self.assert_slim_preserves(model, feeds)
         self.assertEqual([node.op_type for node in optimized.graph.node], ["Reshape", "Reshape"])
 
+    def test_remove_input_equal_to_another_input(self):
+        """Constants with the same values compare equal, remove() has to drop the one it was given."""
+        first = gs.Constant("first", np.array([1], dtype=np.int64))
+        second = gs.Constant("second", np.array([1], dtype=np.int64))
+        node = gs.Node("Add", inputs=[first, second])
+
+        node.inputs.remove(second)
+
+        self.assertEqual([tensor.name for tensor in node.inputs], ["first"])
+        self.assertEqual(len(first.outputs), 1)
+        self.assertEqual(len(second.outputs), 0)
+        with self.assertRaises(ValueError):
+            node.inputs.remove(second)
+
     def test_constant_folding_keeps_random_nodes(self):
         probs = np.full((1, 8), 0.5, dtype=np.float32)
         cases = [

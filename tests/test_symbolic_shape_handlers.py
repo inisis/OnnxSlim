@@ -944,10 +944,14 @@ def test_slim_slices_a_symbolic_axis_like_onnxruntime(start, end, step):
         (1, 0, -1),
         (2, -(2**63), -1),
         (-1, 2**63 - 1, -1),
+        (-(2**31), 1, 1),
+        (-(2**63), 1, 1),
+        (-(2**63), 1, 2),
+        (-(2**63), 2, 2),
     ],
 )
-def test_slim_slices_an_empty_axis_backwards_like_onnxruntime(start, end, step):
-    """Going backwards from the first element gives one element, or none when the axis is empty."""
+def test_slim_slices_an_empty_axis_like_onnxruntime(start, end, step):
+    """Backwards slices and slices with an open start give no elements when the axis is empty."""
     import onnxruntime as ort
 
     model = slice_and_flatten_model(start, end, step)

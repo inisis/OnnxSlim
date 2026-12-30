@@ -131,6 +131,7 @@ class SliceHandler(ShapeHandler):
                 # A start or end before the axis is moved to its beginning. The last element is assumed to exist,
                 # so an index of -1 needs no limit.
                 lowest_end = 0 if t > 0 else -1
+                open_start = is_literal(s) and s <= -ctx.int_max_
                 limit_start, limit_end = (is_literal(index) and -ctx.int_max_ < index < -1 for index in (s, e))
 
                 if is_literal(e):
@@ -179,8 +180,13 @@ class SliceHandler(ShapeHandler):
                     extent = sympy.Min(extent, e)
 
                 new_dim = sympy.simplify((extent + t + (-1 if t > 0 else 1)) // t)
-                if t < 0 and is_literal(new_dim) and new_dim > 0 and not is_literal(new_sympy_shape[i]):
-                    # An empty axis has no last element to start from, so the size is not known
+                if (
+                    (t < 0 or open_start)
+                    and is_literal(new_dim)
+                    and new_dim > 0
+                    and not is_literal(new_sympy_shape[i])
+                ):
+                    # The axis may be empty, and then there is nothing to slice
                     new_sympy_shape[i] = ctx.new_symbolic_dim_from_output(node, 0, i)
                     continue
                 new_sympy_shape[i] = max(0, new_dim) if is_literal(new_dim) else sympy.Max(0, new_dim)

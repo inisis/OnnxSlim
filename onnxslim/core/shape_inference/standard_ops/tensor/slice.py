@@ -179,6 +179,10 @@ class SliceHandler(ShapeHandler):
                     extent = sympy.Min(extent, e)
 
                 new_dim = sympy.simplify((extent + t + (-1 if t > 0 else 1)) // t)
+                if t < 0 and is_literal(new_dim) and new_dim > 0 and not is_literal(new_sympy_shape[i]):
+                    # An empty axis has no last element to start from, so the size is not known
+                    new_sympy_shape[i] = ctx.new_symbolic_dim_from_output(node, 0, i)
+                    continue
                 new_sympy_shape[i] = max(0, new_dim) if is_literal(new_dim) else sympy.Max(0, new_dim)
 
             ctx.update_computed_dims(new_sympy_shape)

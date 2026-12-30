@@ -870,6 +870,29 @@ def test_slim_still_folds_flatten_after_ceil_mode_pool_with_known_size(op_type):
     assert [node.op_type for node in slimmed.graph.node] == [op_type, "Reshape"]
 
 
+def slice_and_flatten_model(start, end, step):
+    """Slices the dynamic first axis of `x` and flattens the result through its shape."""
+    return helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node("Slice", ["x", "start", "end", "axis", "step"], ["sliced"]),
+                helper.make_node("Shape", ["sliced"], ["shape"]),
+                helper.make_node("ReduceProd", ["shape"], ["size"], keepdims=1),
+                helper.make_node("Reshape", ["sliced", "size"], ["y"]),
+            ],
+            "slice-flatten",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 3])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None])],
+            [
+                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+                for name, value in (("start", start), ("end", end), ("axis", 0), ("step", step))
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+        ir_version=8,
+    )
+
+
 @pytest.mark.parametrize(
     "start, end, step",
     [
@@ -894,26 +917,7 @@ def test_slim_slices_a_symbolic_axis_like_onnxruntime(start, end, step):
     """
     import onnxruntime as ort
 
-    model = helper.make_model(
-        helper.make_graph(
-            [
-                helper.make_node("Slice", ["x", "start", "end", "axis", "step"], ["sliced"]),
-                helper.make_node("Shape", ["sliced"], ["shape"]),
-                helper.make_node("ReduceProd", ["shape"], ["size"], keepdims=1),
-                helper.make_node("Reshape", ["sliced", "size"], ["y"]),
-            ],
-            "slice-flatten",
-            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 3])],
-            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None])],
-            [
-                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
-                for name, value in (("start", start), ("end", end), ("axis", 0), ("step", step))
-            ],
-        ),
-        opset_imports=[helper.make_opsetid("", 18)],
-        ir_version=8,
-    )
-
+    model = slice_and_flatten_model(start, end, step)
     length = sympy.Symbol("N")
     inferred = shape_infer(copy.deepcopy(model))
     dim = sympy.sympify(value_info_shape(inferred.graph.value_info[0])[0], locals={"N": length})
@@ -927,6 +931,34 @@ def test_slim_slices_a_symbolic_axis_like_onnxruntime(start, end, step):
         expected = original.run(None, feeds)[0]
         assert dim.subs(length, size) * 3 == len(expected)
         np.testing.assert_array_equal(slimmed.run(None, feeds)[0], expected)
+
+
+@pytest.mark.parametrize(
+    "start, end, step",
+    [
+        (0, 2**31 - 1, -1),
+        (0, 2**63 - 1, -1),
+        (0, -(2**63), -1),
+        (-(2**63), 2**63 - 1, -2),
+        (-1, -2, -1),
+        (1, 0, -1),
+        (2, -(2**63), -1),
+        (-1, 2**63 - 1, -1),
+    ],
+)
+def test_slim_slices_an_empty_axis_backwards_like_onnxruntime(start, end, step):
+    """Going backwards from the first element gives one element, or none when the axis is empty."""
+    import onnxruntime as ort
+
+    model = slice_and_flatten_model(start, end, step)
+    original, slimmed = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"])
+        for m in (model, onnxslim.slim(copy.deepcopy(model)))
+    )
+
+    for size in (0, 1, 4):
+        feeds = {"x": np.arange(3 * size, dtype=np.float32).reshape(size, 3)}
+        np.testing.assert_array_equal(slimmed.run(None, feeds)[0], original.run(None, feeds)[0])
 
 
 @pytest.mark.parametrize("start, expected", [(-1, 1), (0, "N"), (2, "Max(0, N - 2)"), (-4, "Min(4, N)")])

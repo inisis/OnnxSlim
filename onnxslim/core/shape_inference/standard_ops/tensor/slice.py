@@ -103,6 +103,13 @@ class SliceHandler(ShapeHandler):
             axes = as_list(axes, keep_none=True)
             steps = as_list(steps, keep_none=True)
 
+        if ends is not None and steps is not None:
+            # Going backwards, ONNX Runtime reads the largest integer as an open end, not as the end of the axis
+            ends = [
+                -ctx.int_max_ if is_literal(t) and t < 0 and is_literal(e) and e in (2**31 - 1, 2**63 - 1) else e
+                for e, t in zip(ends, steps)
+            ]
+
         new_sympy_shape = ctx.get_sympy_shape(node, 0)
         if starts is None or ends is None:
             if axes is None:
@@ -115,9 +122,17 @@ class SliceHandler(ShapeHandler):
         else:
             for i, s, e, t in zip(axes, starts, ends, steps):
                 if all(is_literal(value) for value in (new_sympy_shape[i], s, e, t)):
-                    start, stop, step = slice(int(s), int(e), int(t)).indices(int(new_sympy_shape[i]))
+                    size = int(new_sympy_shape[i])
+                    # Python drops a start before the axis when going backwards, ONNX moves it to the first element
+                    start, stop, step = slice(max(int(s), -size), int(e), int(t)).indices(size)
                     new_sympy_shape[i] = len(range(start, stop, step))
                     continue
+
+                # A start or end before the axis is moved to its beginning. The last element is assumed to exist,
+                # so an index of -1 needs no limit.
+                lowest_end = 0 if t > 0 else -1
+                open_start = is_literal(s) and s <= -ctx.int_max_
+                limit_start, limit_end = (is_literal(index) and -ctx.int_max_ < index < -1 for index in (s, e))
 
                 if is_literal(e):
                     e = handle_negative_index(e, new_sympy_shape[i])
@@ -125,11 +140,9 @@ class SliceHandler(ShapeHandler):
                     if e >= ctx.int_max_:
                         e = new_sympy_shape[i]
                     elif e <= -ctx.int_max_:
-                        e = 0 if s > 0 else -1
+                        e = lowest_end
                     elif is_literal(new_sympy_shape[i]):
-                        if e < 0:
-                            e = max(0, e + new_sympy_shape[i])
-                        e = min(e, new_sympy_shape[i])
+                        e = max(lowest_end, min(e, new_sympy_shape[i]))
                     else:
                         if e > 0:
                             e = sympy.Min(e, new_sympy_shape[i]) if e > 1 else e
@@ -151,11 +164,31 @@ class SliceHandler(ShapeHandler):
                                 logger.warning(f"Unable to determine if {e} <= {new_sympy_shape[i]}, treat as equal")
                                 e = new_sympy_shape[i]
 
-                s = handle_negative_index(s, new_sympy_shape[i])
-                if is_literal(new_sympy_shape[i]) and is_literal(s):
-                    s = max(0, min(s, new_sympy_shape[i]))
+                if limit_end and t < 0 and not is_literal(e):
+                    e = sympy.Max(lowest_end, e)
 
-                new_dim = sympy.simplify((e - s + t + (-1 if t > 0 else 1)) // t)
+                s = handle_negative_index(s, new_sympy_shape[i])
+                if is_literal(s):
+                    last_start = new_sympy_shape[i] + lowest_end
+                    if is_literal(last_start):
+                        s = min(s, last_start)
+                    elif t < 0 and s > 0:
+                        s = last_start if s >= ctx.int_max_ else sympy.Min(s, last_start)
+                    s = max(0, s) if is_literal(s) else s
+                extent = e - s
+                if limit_start and not is_literal(s):
+                    extent = sympy.Min(extent, e)
+
+                new_dim = sympy.simplify((extent + t + (-1 if t > 0 else 1)) // t)
+                if (
+                    (t < 0 or open_start)
+                    and is_literal(new_dim)
+                    and new_dim > 0
+                    and not is_literal(new_sympy_shape[i])
+                ):
+                    # The axis may be empty, and then there is nothing to slice
+                    new_sympy_shape[i] = ctx.new_symbolic_dim_from_output(node, 0, i)
+                    continue
                 new_sympy_shape[i] = max(0, new_dim) if is_literal(new_dim) else sympy.Max(0, new_dim)
 
             ctx.update_computed_dims(new_sympy_shape)
@@ -183,10 +216,14 @@ class SliceHandler(ShapeHandler):
             data = ctx.sympy_data_[node.input[0]]
             if not isinstance(data, (list, np.ndarray)):
                 return
-            selection = slice(starts[0], ends[0], steps[0])
             shape = ctx.get_shape(node, 0)
             if not shape:
                 return
+            start = starts[0]
+            if is_literal(start) and is_literal(shape[0]):
+                # Same as above, Python drops a start before the axis when going backwards
+                start = max(int(start), -int(shape[0]))
+            selection = slice(start, ends[0], steps[0])
             if len(shape) == 1:
                 ctx.sympy_data_[node.output[0]] = data[selection]
             elif all(is_literal(dim) for dim in shape):

@@ -8,6 +8,7 @@ from . import matmul_integer
 from . import einsum
 from . import reduce_sum
 from . import reduce_prod
+from . import reductions
 from . import add
 from . import sub
 from . import mul

@@ -835,14 +835,15 @@ class Graph:
                         G_LOGGER.warning("Constant node must contain exactly one attribute")
                         continue
                     attr_name, attr_val = next(iter(node.attrs.items()))
-                    allowed_attrs = {
-                        "value",
-                        "value_float",
-                        "value_floats",
-                        "value_int",
-                        "value_ints",
+                    # The attribute determines the output type. The tensor may have no dtype before shape inference.
+                    attr_dtypes = {
+                        "value": tensor.dtype,
+                        "value_float": np.float32,
+                        "value_floats": np.float32,
+                        "value_int": np.int64,
+                        "value_ints": np.int64,
                     }
-                    if attr_name not in allowed_attrs:
+                    if attr_name not in attr_dtypes:
                         G_LOGGER.warning(f"Unsupported attribute for Constant node: {attr_name}")
                         continue
                     if isinstance(attr_val, Node.AttributeRef):
@@ -850,7 +851,7 @@ class Graph:
                     elif isinstance(attr_val, Constant):
                         arr = attr_val._values  # Using ._values avoids copying
                     else:
-                        arr = np.array(attr_val, dtype=tensor.dtype)
+                        arr = np.array(attr_val, dtype=attr_dtypes[attr_name])
                     tensor.to_constant(arr)
                     tensor.inputs.clear()
 

@@ -484,10 +484,10 @@ class InferenceContext:
         if all(v is not None for v in values):
             is_list = [isinstance(v, list) for v in values]
             as_list = any(is_list)
-            if as_list:
-                self.sympy_data_[node.output[0]] = [op_func(vs) for vs in zip(*values)]
-            else:
-                self.sympy_data_[node.output[0]] = op_func(values)
+            result = [op_func(vs) for vs in zip(*values)] if as_list else op_func(values)
+            # None marks a value that is only known at runtime
+            if result is not None and not (as_list and None in result):
+                self.sympy_data_[node.output[0]] = result
 
     def pass_on_sympy_data(self, node):
         """Pass Sympy data through a node."""

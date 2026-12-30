@@ -17,7 +17,7 @@ from onnxslim.core.optimization.dead_node_elimination import (
 
 class TestDeadNodeElimination:
     @staticmethod
-    def _make_graph(op_type, *, inputs, attrs=None, initializers=None):
+    def _make_graph(op_type, *, inputs, attrs=None, initializers=None, opset=14):
         """Build an ONNX protobuf and import it via graphsurgeon.
 
         The graph is structured as: graph_input -> Relu -> intermediate -> target_op -> graph_output.
@@ -38,7 +38,7 @@ class TestDeadNodeElimination:
             initializer=initializers or [],
             value_info=[intermediate_vi],
         )
-        model = helper.make_model(graph_def, opset_imports=[helper.make_opsetid("", 14)])
+        model = helper.make_model(graph_def, opset_imports=[helper.make_opsetid("", opset)])
         return gs.import_onnx(model)
 
     @staticmethod
@@ -113,6 +113,52 @@ class TestDeadNodeElimination:
         graph.cleanup().toposort()
 
         self._assert_graph_valid(graph, "Dropout")
+
+    @pytest.mark.parametrize("mode", [True, False, "runtime"])
+    def test_dropout_training_mode(self, mode):
+        graph = self._make_graph("Dropout", inputs=["intermediate"])
+        dropout = graph.nodes[-1]
+        if mode == "runtime":
+            training = gs.Variable("training", dtype=np.bool_, shape=[])
+            graph.inputs.append(training)
+        else:
+            training = gs.Constant("training", values=np.array(mode))
+        dropout.inputs.extend([gs.Variable.empty(), training])
+
+        dead_node_elimination(graph)
+        graph.cleanup(remove_unused_graph_inputs=True).toposort()
+        onnx.checker.check_model(gs.export_onnx(graph))
+
+        if mode is False:
+            self._assert_graph_valid(graph, "Dropout")
+        else:
+            assert graph.outputs[0].inputs[0] is dropout
+            assert dropout.inputs[2] is training
+
+    @pytest.mark.parametrize("is_test", [0, 1])
+    def test_legacy_dropout(self, is_test):
+        graph = self._make_graph("Dropout", inputs=["intermediate"], attrs={"is_test": is_test}, opset=6)
+        dead_node_elimination(graph)
+        graph.cleanup().toposort()
+        onnx.checker.check_model(gs.export_onnx(graph))
+        assert any(node.op == "Dropout" for node in graph.nodes) == (is_test == 0)
+
+    @pytest.mark.parametrize("as_output", [True, False])
+    def test_dropout_mask_preserved(self, as_output):
+        graph = self._make_graph("Dropout", inputs=["intermediate"])
+        mask = gs.Variable("mask", dtype=np.bool_, shape=graph.outputs[0].shape)
+        graph.nodes[-1].outputs.append(mask)
+        if as_output:
+            graph.outputs.append(mask)
+        else:
+            inverted = gs.Variable("inverted", dtype=np.bool_, shape=mask.shape)
+            graph.nodes.append(gs.Node("Not", inputs=[mask], outputs=[inverted]))
+            graph.outputs.append(inverted)
+
+        dead_node_elimination(graph)
+        graph.cleanup().toposort()
+        onnx.checker.check_model(gs.export_onnx(graph))
+        assert mask.inputs[0].op == "Dropout"
 
     def test_zero_pad_elimination(self):
         """Test that Pad nodes with all zeros are properly eliminated."""

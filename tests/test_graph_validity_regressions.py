@@ -364,6 +364,22 @@ class TestGraphValidityRegressions(unittest.TestCase):
                 optimized = onnxslim.slim(model)
                 self.assertIn(op, [node.op_type for node in optimized.graph.node])
 
+    def test_constant_folding_keeps_training_dropout(self):
+        """Even constant inputs need a fresh mask on each run."""
+        shape = [1, 8]
+        model = make_model(
+            "dropout-fold",
+            [
+                helper.make_node("Dropout", ["X", "", "training"], ["D"]),
+                helper.make_node("Neg", ["D"], ["Y"]),
+            ],
+            [],
+            [("Y", TensorProto.FLOAT, shape)],
+            {"X": np.ones(shape, dtype=np.float32), "training": np.array(True)},
+        )
+        optimized = onnxslim.slim(model)
+        self.assertIn("Dropout", [node.op_type for node in optimized.graph.node])
+
     def test_constant_folding_keeps_random_noise_per_run(self):
         shape = [1, 8]
         model = make_model(
@@ -512,6 +528,23 @@ class TestGraphValidityRegressions(unittest.TestCase):
         )
         optimized = onnxslim.slim(model)
         self.assertEqual([node.op_type for node in optimized.graph.node].count("RandomNormalLike"), 2)
+
+    def test_subexpression_elimination_keeps_independent_dropout_masks(self):
+        """Two unseeded Dropouts on the same input must sample independently."""
+        shape = [1, 8]
+        model = make_model(
+            "dropout-draws",
+            [
+                helper.make_node("Dropout", ["X", "", "training"], ["A"]),
+                helper.make_node("Dropout", ["X", "", "training"], ["B"]),
+                helper.make_node("Sub", ["A", "B"], ["Y"]),
+            ],
+            [("X", shape)],
+            [("Y", TensorProto.FLOAT, shape)],
+            {"training": np.array(True)},
+        )
+        optimized = onnxslim.slim(model)
+        self.assertEqual([node.op_type for node in optimized.graph.node].count("Dropout"), 2)
 
     def test_subexpression_elimination_merges_seeded_random_draws(self):
         # With the same explicit seed both nodes produce the same stream.

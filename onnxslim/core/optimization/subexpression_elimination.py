@@ -72,7 +72,7 @@ def sequences_equal(seq1, seq2):
 
 # Sampling ops draw a new sample per node, so merging two of them makes independent samples identical.
 # Nodes sharing an explicit seed produce the same stream and stay mergeable.
-RANDOM_OPS = frozenset({"RandomNormalLike", "RandomUniformLike", "Bernoulli", "Multinomial"})
+RANDOM_OPS = frozenset({"RandomNormalLike", "RandomUniformLike", "Bernoulli", "Dropout", "Multinomial"})
 
 
 def strip_trailing_empty(tensors):

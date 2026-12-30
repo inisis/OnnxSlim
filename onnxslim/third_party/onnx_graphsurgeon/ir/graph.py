@@ -31,6 +31,7 @@ from onnxslim.third_party.onnx_graphsurgeon.util import misc
 SAMPLING_OPS = frozenset(
     {
         "Bernoulli",
+        "Dropout",
         "Multinomial",
         "RandomNormal",
         "RandomNormalLike",

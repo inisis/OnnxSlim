@@ -341,6 +341,50 @@ class TestGraphValidityRegressions(unittest.TestCase):
         )
         self.assert_slim_preserves(model, {"X": np.arange(32, dtype=np.float32).reshape(1, 2, 4, 4)})
 
+    def test_folded_nodes_with_equal_inputs_are_unlinked(self):
+        """Two folded Concat nodes compare equal, although the file lists the one with the longer input chain first."""
+        model = make_model(
+            "equal-folded-nodes",
+            [
+                helper.make_node("Shape", ["X1"], ["S1"]),
+                helper.make_node("Slice", ["S1", "zero", "one"], ["B1"]),
+                helper.make_node("Mul", ["B1", "one"], ["B1M"]),
+                helper.make_node("Concat", ["B1M", "minus_one"], ["T1"], axis=0),
+                helper.make_node("Shape", ["X2"], ["S2"]),
+                helper.make_node("Slice", ["S2", "zero", "one"], ["B2"]),
+                helper.make_node("Concat", ["B2", "minus_one"], ["T2"], axis=0),
+                helper.make_node("Reshape", ["X1", "T1"], ["Y1"]),
+                helper.make_node("Reshape", ["X2", "T2"], ["Y2"]),
+            ],
+            [("X1", [2, 3, 4]), ("X2", [2, 5, 6])],
+            [("Y1", TensorProto.FLOAT, [2, 12]), ("Y2", TensorProto.FLOAT, [2, 30])],
+            {
+                "zero": np.array([0], dtype=np.int64),
+                "one": np.array([1], dtype=np.int64),
+                "minus_one": np.array([-1], dtype=np.int64),
+            },
+        )
+        feeds = {
+            "X1": np.arange(24, dtype=np.float32).reshape(2, 3, 4),
+            "X2": np.arange(60, dtype=np.float32).reshape(2, 5, 6),
+        }
+        optimized = self.assert_slim_preserves(model, feeds)
+        self.assertEqual([node.op_type for node in optimized.graph.node], ["Reshape", "Reshape"])
+
+    def test_remove_input_equal_to_another_input(self):
+        """Constants with the same values compare equal, remove() has to drop the one it was given."""
+        first = gs.Constant("first", np.array([1], dtype=np.int64))
+        second = gs.Constant("second", np.array([1], dtype=np.int64))
+        node = gs.Node("Add", inputs=[first, second])
+
+        node.inputs.remove(second)
+
+        self.assertEqual([tensor.name for tensor in node.inputs], ["first"])
+        self.assertEqual(len(first.outputs), 1)
+        self.assertEqual(len(second.outputs), 0)
+        with self.assertRaises(ValueError):
+            node.inputs.remove(second)
+
     def test_constant_folding_keeps_random_nodes(self):
         probs = np.full((1, 8), 0.5, dtype=np.float32)
         cases = [

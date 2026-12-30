@@ -1008,6 +1008,46 @@ def test_slice_backwards_over_a_known_axis_like_onnxruntime(start, end, expected
     assert output_shape(model) == ["N", expected]
 
 
+@pytest.mark.parametrize(
+    "start, end, step, expected",
+    [
+        (-7, -7, -1, ["N"]),
+        (-(2**63), -(2**63), -1, ["N"]),
+        (-7, 2**63 - 1, -2, ["N"]),
+        (-1, 2**63 - 1, -1, [4, 3, "N"]),
+        (-7, 2, 1, ["N", 3]),
+        (-7, -7, 1, []),
+    ],
+)
+def test_slice_of_shape_values_like_onnxruntime(start, end, step, expected):
+    """The values follow the same limits as the size, so the shape made from them is right too."""
+    import onnxruntime as ort
+
+    model = helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node("Shape", ["x"], ["shape"]),
+                helper.make_node("Slice", ["shape", "start", "end", "axis", "step"], ["sliced"]),
+                helper.make_node("ConstantOfShape", ["sliced"], ["y"]),
+            ],
+            "slice-shape-values",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 3, 4])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+            [
+                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+                for name, value in (("start", start), ("end", end), ("axis", 0), ("step", step))
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+        ir_version=8,
+    )
+
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    actual = session.run(None, {"x": np.zeros((2, 3, 4), dtype=np.float32)})[0].shape
+    assert actual == tuple(2 if dim == "N" else dim for dim in expected)
+    assert output_shape(model) == expected
+
+
 def test_pad_18_applies_pads_in_explicit_axis_order():
     import onnxruntime as ort
 

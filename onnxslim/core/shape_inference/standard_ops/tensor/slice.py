@@ -216,10 +216,14 @@ class SliceHandler(ShapeHandler):
             data = ctx.sympy_data_[node.input[0]]
             if not isinstance(data, (list, np.ndarray)):
                 return
-            selection = slice(starts[0], ends[0], steps[0])
             shape = ctx.get_shape(node, 0)
             if not shape:
                 return
+            start = starts[0]
+            if is_literal(start) and is_literal(shape[0]):
+                # Same as above, Python drops a start before the axis when going backwards
+                start = max(int(start), -int(shape[0]))
+            selection = slice(start, ends[0], steps[0])
             if len(shape) == 1:
                 ctx.sympy_data_[node.output[0]] = data[selection]
             elif all(is_literal(dim) for dim in shape):

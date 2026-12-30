@@ -196,6 +196,67 @@ def test_reduce_sum_with_omitted_axes_placeholder():
         assert [value_info_shape(out) for out in inferred.graph.output] == [expected, ["3*N", "5*H"]]
 
 
+@pytest.mark.parametrize(
+    "length,attrs,expected",
+    [
+        (1, {"keepdims": 0}, None),
+        (1, {"keepdims": 1}, None),
+        (0, {"keepdims": 0}, []),
+        (0, {}, [1, 1, 1]),
+        (0, {"noop_with_empty_axes": 1, "keepdims": 0}, ["N", 3, "H"]),
+    ],
+)
+def test_reduce_sum_with_runtime_axes(length, attrs, expected):
+    graph = helper.make_graph(
+        [
+            helper.make_node("Flatten", ["X"], ["Z"], axis=2),
+            helper.make_node("ReduceSum", ["X", "axes"], ["Y"], **attrs),
+            helper.make_node("Shape", ["Y"], ["S"]),
+        ],
+        "ReduceSum",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H"]),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [length]),
+        ],
+        [
+            helper.make_tensor_value_info("S", TensorProto.INT64, [None]),
+            helper.make_tensor_value_info("Z", TensorProto.FLOAT, [None, None]),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    onnx.checker.check_model(model, full_check=True)
+    inferred = shape_infer(model)
+    onnx.checker.check_model(inferred, full_check=True)
+    # No rank is declared for the intermediate result.
+    reduced = next(vi for vi in inferred.graph.value_info if vi.name == "Y")
+    assert reduced.type.tensor_type.HasField("shape")
+    dims = value_info_shape(reduced)
+    if expected is None:
+        assert len(dims) == (3 if attrs["keepdims"] else 2)
+        assert all(isinstance(d, str) and d for d in dims)
+        assert len(set(dims)) == len(dims)
+        assert set(dims).isdisjoint({"N", "H"})
+    else:
+        assert dims == expected
+    assert [value_info_shape(out) for out in inferred.graph.output] == [[len(dims)], ["3*N", "H"]]
+
+
+def test_reduce_sum_with_multiple_runtime_axes_falls_back_to_onnx():
+    # The axes length alone doesn't tell us which dimension survives.
+    graph = helper.make_graph(
+        [helper.make_node("ReduceSum", ["X", "axes"], ["Y"], keepdims=0)],
+        "ReduceSum",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H"]),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [2]),
+        ],
+        [helper.make_tensor_value_info("Y", TensorProto.FLOAT, ["R"])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    onnx.checker.check_model(model, full_check=True)
+    assert output_shape(model) == onnx_output_shape(model) == ["R"]
+
+
 def reduce_prod_model(inputs, output_shape, axes_input=None, axes_length=2, opset=18, **attrs):
     """Build a ReduceProd model whose Flatten branch only stays symbolic without a whole-graph fallback."""
     graph_inputs = [helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H", 5])]
@@ -617,6 +678,60 @@ def test_split_num_outputs_keeps_smaller_last_chunk():
             np.testing.assert_array_equal(output, expected_output)
 
 
+def equal_where_model(first, second, picked, other):
+    """Pick a size with Where, depending on whether two sizes are equal."""
+    return helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node("Shape", ["x"], ["shape"]),
+                helper.make_node("Gather", ["shape", "zero"], ["rows"]),
+                helper.make_node("Gather", ["shape", "one"], ["columns"]),
+                helper.make_node("Div", ["columns", "two"], ["half"]),
+                helper.make_node("Equal", [first, second], ["same"]),
+                helper.make_node("Where", ["same", picked, other], ["size"]),
+                helper.make_node("Expand", ["fill", "size"], ["y"]),
+            ],
+            "equal-where",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", "L"])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None])],
+            [
+                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+                for name, value in (("zero", 0), ("one", 1), ("two", 2), ("four", 4), ("unset", -1))
+            ]
+            + [numpy_helper.from_array(np.ones(1, dtype=np.float32), "fill")],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+        ir_version=8,
+    )
+
+
+@pytest.mark.parametrize("second, matching_shape", [("four", (4, 4)), ("rows", (4, 4)), ("zero", (3, 0))])
+def test_slim_keeps_equal_on_sizes_that_may_match(second, matching_shape):
+    """Two sizes can be equal at runtime although their symbolic expressions differ. A size can also be zero."""
+    import onnxruntime as ort
+
+    model = equal_where_model("columns", second, "one", "columns")
+
+    original, slimmed = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"])
+        for m in (model, onnxslim.slim(copy.deepcopy(model)))
+    )
+
+    for shape, size in ((matching_shape, 1), ((3, 5), 5)):
+        feeds = {"x": np.zeros(shape, dtype=np.float32)}
+        assert original.run(None, feeds)[0].shape == (size,)
+        assert slimmed.run(None, feeds)[0].shape == (size,)
+
+
+@pytest.mark.parametrize(
+    "first, second, expected",
+    [("columns", "columns", 1), ("columns", "unset", "L"), ("half", "unset", "floor(L/2)")],
+)
+def test_equal_is_still_decided_when_the_sizes_allow_it(first, second, expected):
+    """Exporters compare each target size with -1, which no tensor size can match."""
+    assert output_shape(equal_where_model(first, second, "one", first)) == [expected]
+
+
 @pytest.mark.parametrize("ceil_mode", [0, 1])
 def test_lp_pool_preserves_symbolic_spatial_formula(ceil_mode):
     model = unary_model(
@@ -717,6 +832,26 @@ def test_slim_keeps_flatten_after_ceil_mode_pool_with_runtime_dependent_size(op_
     onnx.checker.check_model(slimmed, full_check=True)
     # The size is still read from the pooled tensor, so the model does not depend on one runtime version
     assert "Shape" in [node.op_type for node in slimmed.graph.node]
+    expected, actual = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"]).run(None, feeds)[0]
+        for m in (model, slimmed)
+    )
+    np.testing.assert_allclose(actual, expected)
+
+
+@pytest.mark.parametrize("auto_pad", ["SAME_UPPER", "SAME_LOWER"])
+def test_slim_keeps_flatten_after_dilated_same_pool(auto_pad):
+    """ONNX infers the size of the undilated kernel, ONNX Runtime returns a smaller output."""
+    import onnxruntime as ort
+
+    model = flatten_after_pool_model(
+        "MaxPool", kernel_shape=[2, 2], strides=[1, 1], dilations=[2, 2], auto_pad=auto_pad
+    )
+    feeds = {"x": np.arange(150, dtype=np.float32).reshape(2, 3, 5, 5)}
+
+    slimmed = onnxslim.slim(copy.deepcopy(model))
+
+    onnx.checker.check_model(slimmed, full_check=True)
     expected, actual = (
         ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"]).run(None, feeds)[0]
         for m in (model, slimmed)

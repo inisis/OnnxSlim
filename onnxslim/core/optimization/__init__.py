@@ -13,6 +13,7 @@ from onnxslim.third_party.onnx_graphsurgeon.ir.graph import Graph
 logger = logging.getLogger("onnxslim")
 
 from .dead_node_elimination import dead_node_elimination
+from .runtime_dependent_shapes import forget_runtime_dependent_shapes
 from .subexpression_elimination import subexpression_elimination
 from .weight_tying import tie_weights
 
@@ -104,20 +105,32 @@ def replace_custom_layer(
     )
 
 
-def graph_fusion(graph: Graph, fusion_patterns: dict, is_subgraph=False):
+def get_tensor_names(graph: Graph):
+    """Collect the names of all tensors in a graph and its nested subgraphs."""
+    names = set(graph.tensors()) | {tensor.name for tensor in graph.outputs}
     for subgraph in graph.subgraphs():
-        graph_fusion(subgraph, fusion_patterns, is_subgraph=True)
+        names |= get_tensor_names(subgraph)
+    return names
 
-    fusion_pairs = find_matches(graph, fusion_patterns)
+
+def graph_fusion(graph: Graph, fusion_patterns: dict, is_subgraph=False, used_names: set | None = None):
+    if used_names is None:
+        used_names = get_tensor_names(graph)
+    for subgraph in graph.subgraphs():
+        graph_fusion(subgraph, fusion_patterns, is_subgraph=True, used_names=used_names)
+
+    fusion_pairs = find_matches(graph, fusion_patterns, used_names)
     for match in fusion_pairs.values():
         graph.replace_custom_layer(**match)
 
     graph.cleanup(remove_unused_graph_inputs=True if not is_subgraph else False).toposort()
 
 
-def find_matches(graph: Graph, fusion_patterns: dict):
+def find_matches(graph: Graph, fusion_patterns: dict, used_names: set | None = None):
     """Find matching patterns in the graph based on provided fusion patterns."""
     match_map = {}
+    if used_names is None:
+        used_names = get_tensor_names(graph)
     # Tensors that a rewrite must not detach from their producer: the graph outputs and the inputs of the
     # replacement nodes found so far, which are only added to the graph once every match is collected.
     observed_ids = {id(output) for output in graph.outputs}
@@ -136,6 +149,7 @@ def find_matches(graph: Graph, fusion_patterns: dict):
                                 f"skipping pattern {layer_type}: an intermediate tensor is used elsewhere"
                             )
                             continue
+                        pattern_matcher.used_names = used_names
                         match_case = pattern_matcher.rewrite(opset=graph.opset)
                         logger.debug(f"matched pattern {layer_type}")
                         for _, match in match_case.items():
@@ -145,6 +159,7 @@ def find_matches(graph: Graph, fusion_patterns: dict):
                                 match.update({"name": f"{layer_type.lower()}_{counter[layer_type]}"})
                             counter.update([layer_type])
                             observed_ids.update(id(tensor) for tensor in match["inputs"])
+                            used_names.update(tensor.name for tensor in match["inputs"] if hasattr(tensor, "name"))
                         match_map.update(match_case)
                         break
 

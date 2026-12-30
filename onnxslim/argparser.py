@@ -16,7 +16,7 @@ class OnnxSlimKwargs(TypedDict, total=False):
     outputs: List[str]
     no_shape_infer: bool
     skip_optimizations: List[str]
-    dtype: Literal["float16", "float32", "uint8", "int8"]
+    dtype: Literal["fp16", "fp32", "float16", "float32"]
     skip_fusion_patterns: List[str]
     size_threshold: int
     inspect: bool

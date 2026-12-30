@@ -1108,7 +1108,12 @@ class Graph:
             shape_slice = full_shape[shape_start:shape_end]
 
             # Apply the Slice operation on the shape_slice
-            shape = shape_slice[starts:ends:steps]
+            starts, ends = int(starts), int(ends)
+            if steps < 0 and ends in (2**31 - 1, 2**63 - 1):
+                # Going backwards, ONNX Runtime reads the largest integer as an open end
+                ends = None
+            # Python drops a start before the axis when going backwards, ONNX moves it to the first element
+            shape = shape_slice[max(starts, -len(shape_slice)) : ends : steps]
             if misc.is_dynamic_shape(shape):
                 return None
 

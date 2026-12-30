@@ -1008,6 +1008,7 @@ def test_slice_backwards_over_a_known_axis_like_onnxruntime(start, end, expected
     assert output_shape(model) == ["N", expected]
 
 
+@pytest.mark.parametrize("first_dim", ["N", 2])
 @pytest.mark.parametrize(
     "start, end, step, expected",
     [
@@ -1019,7 +1020,7 @@ def test_slice_backwards_over_a_known_axis_like_onnxruntime(start, end, expected
         (-7, -7, 1, []),
     ],
 )
-def test_slice_of_shape_values_like_onnxruntime(start, end, step, expected):
+def test_slice_of_shape_values_like_onnxruntime(start, end, step, expected, first_dim):
     """The values follow the same limits as the size, so the shape made from them is right too."""
     import onnxruntime as ort
 
@@ -1031,7 +1032,7 @@ def test_slice_of_shape_values_like_onnxruntime(start, end, step, expected):
                 helper.make_node("ConstantOfShape", ["sliced"], ["y"]),
             ],
             "slice-shape-values",
-            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 3, 4])],
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [first_dim, 3, 4])],
             [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
             [
                 numpy_helper.from_array(np.array([value], dtype=np.int64), name)
@@ -1042,10 +1043,11 @@ def test_slice_of_shape_values_like_onnxruntime(start, end, step, expected):
         ir_version=8,
     )
 
-    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
-    actual = session.run(None, {"x": np.zeros((2, 3, 4), dtype=np.float32)})[0].shape
-    assert actual == tuple(2 if dim == "N" else dim for dim in expected)
-    assert output_shape(model) == expected
+    assert output_shape(model) == [first_dim if dim == "N" else dim for dim in expected]
+    for m in (model, onnxslim.slim(copy.deepcopy(model))):
+        session = ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"])
+        feeds = {i.name: np.zeros((2, 3, 4), dtype=np.float32) for i in session.get_inputs()}
+        assert session.run(None, feeds)[0].shape == tuple(2 if dim == "N" else dim for dim in expected)
 
 
 def test_pad_18_applies_pads_in_explicit_axis_order():

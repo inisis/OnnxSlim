@@ -99,9 +99,10 @@ class ShapeInferencer:
         def get_prereq(node):
             names = {i for i in node.input if i}
             subgraphs = []
-            if node.op_type == "If":
+            op_type = ctx.dispatch_op_type(node)
+            if op_type == "If":
                 subgraphs = [get_attribute(node, "then_branch"), get_attribute(node, "else_branch")]
-            elif node.op_type in {"Loop", "Scan"}:
+            elif op_type in {"Loop", "Scan"}:
                 subgraphs = [get_attribute(node, "body")]
             for g in subgraphs:
                 g_outputs_and_initializers = {i.name for i in g.initializer}
@@ -149,14 +150,15 @@ class ShapeInferencer:
             known_aten_op = False
 
             # Try standard handlers first
-            handler = get_shape_handler(node.op_type)
+            op_type = ctx.dispatch_op_type(node)
+            handler = get_shape_handler(op_type)
             if handler is not None:
                 handler.infer_shape(node, ctx)
-            elif node.op_type == "ConvTranspose":
+            elif op_type == "ConvTranspose":
                 vi = ctx.known_vi_[node.output[0]]
                 if len(vi.type.tensor_type.shape.dim) == 0:
                     vi.type.tensor_type.elem_type = onnx.TensorProto.UNDEFINED
-            elif node.op_type == "ATen" and node.domain == "org.pytorch.aten":
+            elif op_type == "ATen" and node.domain == "org.pytorch.aten":
                 for attr in node.attribute:
                     if attr.name == "operator":
                         aten_op_name = attr.s.decode("utf-8") if isinstance(attr.s, bytes) else attr.s
@@ -172,7 +174,7 @@ class ShapeInferencer:
                     logger.debug(f"  Input {i}: {name} {'initializer' if name in ctx.initializers_ else ''}")
 
             # Handle dimension merging for broadcast ops
-            if node.op_type in {
+            if op_type in {
                 "Add",
                 "Sub",
                 "Mul",
@@ -186,16 +188,16 @@ class ShapeInferencer:
                 vi = ctx.known_vi_[node.output[0]]
                 out_rank = len(get_shape_from_type_proto(vi.type))
                 in_shapes = [ctx.get_shape(node, i) for i in range(len(node.input))]
-                for d in range(out_rank - (2 if node.op_type in {"MatMul", "MatMulInteger", "MatMulInteger16"} else 0)):
+                for d in range(out_rank - (2 if op_type in {"MatMul", "MatMulInteger", "MatMulInteger16"} else 0)):
                     in_dims = [s[len(s) - out_rank + d] for s in in_shapes if len(s) + d >= out_rank]
                     if len(in_dims) > 1:
                         ctx.check_merged_dims(in_dims, allow_broadcast=True)
 
             # Process outputs
             for i_o in range(len(node.output)):
-                if node.op_type in {"SkipLayerNormalization", "SkipSimplifiedLayerNormalization"} and i_o in {1, 2}:
+                if op_type in {"SkipLayerNormalization", "SkipSimplifiedLayerNormalization"} and i_o in {1, 2}:
                     continue
-                if node.op_type == "RotaryEmbedding" and len(node.output) > 1:
+                if op_type == "RotaryEmbedding" and len(node.output) > 1:
                     continue
 
                 vi = ctx.known_vi_[node.output[i_o]]
@@ -228,7 +230,7 @@ class ShapeInferencer:
 
                 if (out_shape is not None and (None in out_shape or ctx.is_shape_contains_none_dim(out_shape))) or out_type_undefined:
                     if ctx.auto_merge_:
-                        if node.op_type in {
+                        if op_type in {
                             "Add",
                             "Sub",
                             "Mul",
@@ -248,7 +250,7 @@ class ShapeInferencer:
                             "Max",
                         }:
                             shapes = [ctx.get_shape(node, i) for i in range(len(node.input))]
-                            if node.op_type in {"MatMul", "MatMulInteger", "MatMulInteger16"} and (
+                            if op_type in {"MatMul", "MatMulInteger", "MatMulInteger16"} and (
                                 None in out_shape or ctx.is_shape_contains_none_dim(out_shape)
                             ):
                                 if None in out_shape:
@@ -258,7 +260,7 @@ class ShapeInferencer:
                                 dim_idx = [len(s) - len(out_shape) + idx for s in shapes]
                                 assert len(shapes[0]) > 2 and dim_idx[0] < len(shapes[0]) - 2
                                 assert len(shapes[1]) > 2 and dim_idx[1] < len(shapes[1]) - 2
-                        elif node.op_type == "Expand":
+                        elif op_type == "Expand":
                             shapes = [ctx.get_shape(node, 0), ctx.get_value(node, 1)]
                         else:
                             shapes = []

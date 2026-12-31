@@ -386,6 +386,86 @@ class TestGraphValidityRegressions(unittest.TestCase):
         with self.assertRaises(ValueError):
             node.inputs.remove(second)
 
+    def test_gemm_folds_scale_or_offset_read_by_another_fusion(self):
+        """The Mul/Add folded into Gemm is also the input of a fusion found earlier in the same pass."""
+        for op in ("Mul", "Add"):
+            with self.subTest(op=op):
+                model = make_model(
+                    "gemm-reshape-then-linear",
+                    [
+                        helper.make_node("Gemm", ["X", "W1", "B1"], ["G"], transB=1),
+                        helper.make_node("Reshape", ["G", "shape"], ["R"]),
+                        helper.make_node(op, ["R", "param"], ["P"]),
+                        helper.make_node("MatMul", ["P", "W2"], ["M"]),
+                        helper.make_node("Add", ["M", "B2"], ["Y"]),
+                    ],
+                    [("X", [2, 4])],
+                    [("Y", TensorProto.FLOAT, [4, 2])],
+                    {
+                        "W1": np.arange(24, dtype=np.float32).reshape(6, 4) / 10,
+                        "B1": np.arange(6, dtype=np.float32),
+                        "shape": np.array([4, 3], dtype=np.int64),
+                        "param": np.array(2, dtype=np.float32),
+                        "W2": np.arange(6, dtype=np.float32).reshape(3, 2),
+                        "B2": np.array([1, -1], dtype=np.float32),
+                    },
+                )
+                model = onnx.shape_inference.infer_shapes(model)
+                optimized = self.assert_slim_preserves(model, {"X": np.arange(8, dtype=np.float32).reshape(2, 4)})
+                self.assertEqual([node.op_type for node in optimized.graph.node], ["Gemm", "Reshape", "Gemm"])
+
+    def test_gemm_folds_scale_or_offset_that_is_output_and_read(self):
+        """The Mul/Add folded into Gemm is a graph output that another node reads as well."""
+        for op in ("Mul", "Add"):
+            with self.subTest(op=op):
+                model = make_model(
+                    "gemm-reshape-output-with-reader",
+                    [
+                        helper.make_node("Gemm", ["X", "W", "B"], ["G"], transB=1),
+                        helper.make_node("Reshape", ["G", "shape"], ["R"]),
+                        helper.make_node(op, ["R", "param"], ["Y"]),
+                        helper.make_node("Neg", ["Y"], ["Z"]),
+                    ],
+                    [("X", [2, 4])],
+                    [("Y", TensorProto.FLOAT, [4, 3]), ("Z", TensorProto.FLOAT, [4, 3])],
+                    {
+                        "W": np.arange(24, dtype=np.float32).reshape(6, 4) / 10,
+                        "B": np.arange(6, dtype=np.float32),
+                        "shape": np.array([4, 3], dtype=np.int64),
+                        "param": np.array(2, dtype=np.float32),
+                    },
+                )
+                optimized = self.assert_slim_preserves(model, {"X": np.arange(8, dtype=np.float32).reshape(2, 4)})
+                self.assertEqual([node.op_type for node in optimized.graph.node], ["Gemm", "Reshape", "Neg"])
+
+    def test_reshape_as_shape_read_by_another_fusion(self):
+        """Two merged Reshape nodes still read the Concat that is replaced by Shape in the same pass."""
+        model = make_model(
+            "reshape-then-reshape-as",
+            [
+                helper.make_node("Shape", ["Q"], ["S"]),
+                helper.make_node("Gather", ["S", "zero"], ["G0"], axis=0),
+                helper.make_node("Gather", ["S", "one"], ["G1"], axis=0),
+                helper.make_node("Unsqueeze", ["G0", "axes"], ["U0"]),
+                helper.make_node("Unsqueeze", ["G1", "axes"], ["U1"]),
+                helper.make_node("Concat", ["U0", "U1"], ["C"], axis=0),
+                helper.make_node("Reshape", ["X", "flat"], ["R"]),
+                helper.make_node("Reshape", ["R", "C"], ["Y"]),
+            ],
+            [("X", ["a", "b"]), ("Q", ["c", "d"])],
+            [("Y", TensorProto.FLOAT, [None, None])],
+            {
+                "zero": np.array(0, dtype=np.int64),
+                "one": np.array(1, dtype=np.int64),
+                "axes": np.array([0], dtype=np.int64),
+                "flat": np.array([-1], dtype=np.int64),
+            },
+        )
+        model = onnx.shape_inference.infer_shapes(model)
+        feeds = {"X": np.arange(24, dtype=np.float32).reshape(4, 6), "Q": np.zeros((3, 8), dtype=np.float32)}
+        optimized = self.assert_slim_preserves(model, feeds)
+        self.assertEqual([node.op_type for node in optimized.graph.node], ["Shape", "Reshape"])
+
     def test_constant_folding_keeps_random_nodes(self):
         probs = np.full((1, 8), 0.5, dtype=np.float32)
         cases = [

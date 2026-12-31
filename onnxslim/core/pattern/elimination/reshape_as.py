@@ -70,6 +70,9 @@ class ReshapeAsPatternMatcher(PatternMatcher):
         shape_node = self.shape
         concat_node = self.concat
 
-        concat_node.replace_all_uses_with(shape_node)
+        # Shape takes over the Concat output, which a fusion found earlier in this pass may already read.
+        shape_node.outputs[0].replace_all_uses_with(concat_node.outputs[0])
+        concat_node.inputs.clear()
+        concat_node.outputs.clear()
 
         return match_case

@@ -12,7 +12,6 @@ from ...utils import (
     get_attribute,
     get_opset,
     get_shape_from_sympy_shape,
-    get_shape_from_value_info,
     handle_negative_axis,
     is_literal,
 )
@@ -29,22 +28,16 @@ class UnsqueezeHandler(ShapeHandler):
         input_shape = ctx.get_shape(node, 0)
         op_set = get_opset(ctx.out_mp_)
 
-        axes_input = None
         if op_set < 13:
             axes = get_attribute(node, "axes")
             assert ctx.try_get_value(node, 1) is None
         else:
-            # An initializer on a graph input is an overridable default.
-            axes_input = ctx.graph_inputs_.get(node.input[1])
-            axes = None if axes_input is not None else ctx.try_get_value(node, 1)
+            axes = ctx.try_get_value(node, 1)
             assert get_attribute(node, "axes") is None
 
+        propagate_data = True
         if axes is None or not all(is_literal(axis) for axis in axes):
-            shape = (
-                get_shape_from_value_info(axes_input)
-                if axes_input is not None
-                else ctx.try_get_shape(node, 1)
-            )
+            shape = ctx.try_get_shape(node, 1)
             count = shape[0] if shape and len(shape) == 1 else None
             if input_shape is None or type(count) is not int or count < 0:
                 # Native inference can drop a declared output when the rank is unknown.
@@ -63,6 +56,9 @@ class UnsqueezeHandler(ShapeHandler):
             elif not input_shape:
                 output_shape = [1] * count
             else:
+                # Forwarding the flat input data would turn this runtime-dependent
+                # tensor into an initializer of the wrong rank.
+                propagate_data = False
                 output_shape = get_shape_from_sympy_shape(ctx.new_symbolic_shape(output_rank, node))
         else:
             output_rank = len(input_shape) + len(axes)
@@ -78,6 +74,8 @@ class UnsqueezeHandler(ShapeHandler):
                 output_shape,
             )
         )
+        if not propagate_data:
+            return
         ctx.pass_on_sympy_data(node)
         # A scalar becomes a 1-D tensor here, and consumers such as Reshape iterate over its value.
         name = node.output[0]

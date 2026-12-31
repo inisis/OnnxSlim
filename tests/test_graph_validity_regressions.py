@@ -7,6 +7,7 @@ import onnxruntime as ort
 import pytest
 import sympy
 from onnx import TensorProto, helper, numpy_helper
+from onnx.reference import ReferenceEvaluator
 from utils import run_onnx
 
 import onnxslim
@@ -474,8 +475,8 @@ class TestGraphValidityRegressions(unittest.TestCase):
                 self.assert_slim_preserves(model, {"X": -data})
                 self.assert_slim_preserves(model, {"X": data})
 
-    def assert_inlined_if_preserves(self, nodes, outputs, initializers=()):
-        """Slims a model whose If always takes the branch with the given nodes, outputs and initializers."""
+    def constant_if_model(self, condition, nodes, outputs, initializers=()):
+        """A model whose If always takes the branch with the given nodes, outputs and initializers."""
 
         def branch(name, nodes, outputs, initializers=()):
             infos = [helper.make_tensor_value_info(output, TensorProto.FLOAT, None) for output in outputs]
@@ -484,17 +485,21 @@ class TestGraphValidityRegressions(unittest.TestCase):
         other_outputs = [f"O{i}" for i in range(len(outputs))]
         other = branch("other", [helper.make_node("Neg", ["X"], [output]) for output in other_outputs], other_outputs)
         taken = branch("taken", nodes, outputs, initializers)
+        then_branch, else_branch = (taken, other) if condition else (other, taken)
         results = [f"Y{i}" for i in range(len(outputs))]
-        for condition, then_branch, else_branch in ((True, taken, other), (False, other, taken)):
+        return make_model(
+            "constant-if",
+            [helper.make_node("If", ["cond"], results, then_branch=then_branch, else_branch=else_branch)]
+            + [helper.make_node("Mul", ["X", result], [f"{result}_out"]) for result in results],
+            [("X", [2, 2])],
+            [(f"{result}_out", TensorProto.FLOAT, [2, 2]) for result in results],
+            {"cond": np.array(condition)},
+        )
+
+    def assert_inlined_if_preserves(self, nodes, outputs, initializers=()):
+        for condition in (True, False):
             with self.subTest(condition=condition):
-                model = make_model(
-                    "constant-if",
-                    [helper.make_node("If", ["cond"], results, then_branch=then_branch, else_branch=else_branch)]
-                    + [helper.make_node("Mul", ["X", result], [f"{result}_out"]) for result in results],
-                    [("X", [2, 2])],
-                    [(f"{result}_out", TensorProto.FLOAT, [2, 2]) for result in results],
-                    {"cond": np.array(condition)},
-                )
+                model = self.constant_if_model(condition, nodes, outputs, initializers)
                 optimized = self.assert_slim_preserves(model, {"X": np.array([[1, -2], [-3, 4]], dtype=np.float32)})
                 self.assertNotIn("If", [node.op_type for node in optimized.graph.node])
 
@@ -511,6 +516,21 @@ class TestGraphValidityRegressions(unittest.TestCase):
         self.assert_inlined_if_preserves([], ["W"], [weight])
         # The initializer can also be read in the branch.
         self.assert_inlined_if_preserves([helper.make_node("Add", ["W", "X"], ["B"])], ["W", "B"], [weight])
+
+    def test_inlined_if_keeps_repeated_branch_output(self):
+        """A branch can return the same tensor more than once."""
+        feeds = {"X": np.array([[1, -2], [-3, 4]], dtype=np.float32)}
+        nodes = [helper.make_node("Relu", ["X"], ["A"]), helper.make_node("Neg", ["A"], ["B"])]
+        for condition in (True, False):
+            with self.subTest(condition=condition):
+                model = self.constant_if_model(condition, nodes, ["A", "B", "A", "A"])
+                # ONNX Runtime can't run the original model.
+                expected = ReferenceEvaluator(model).run(None, feeds)
+                optimized = onnxslim.slim(model)
+                onnx.checker.check_model(optimized, full_check=True)
+                self.assertNotIn("If", [node.op_type for node in optimized.graph.node])
+                session = ort.InferenceSession(optimized.SerializeToString(), providers=["CPUExecutionProvider"])
+                np.testing.assert_allclose(expected, session.run(None, feeds))
 
     def test_subexpression_elimination_keeps_independent_random_draws(self):
         # Two RandomNormalLike nodes on the same input are two independent samples.

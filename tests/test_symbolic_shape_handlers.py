@@ -421,6 +421,96 @@ def test_reduce_prod_propagates_symbolic_dimension_product(opset, keepdims, axes
     assert output_shape(model) == ["3*H*N"]
 
 
+def runtime_unsqueeze(axes_length, input_shape, declared=None, default=None):
+    """Build an opset 13 Unsqueeze with a runtime axes input."""
+    initializers = []
+    if default is not None:
+        initializers.append(numpy_helper.from_array(np.array(default, dtype=np.int64), "axes"))
+    graph = helper.make_graph(
+        [helper.make_node("Unsqueeze", ["X", "axes"], ["Y"])],
+        "runtime_unsqueeze",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, input_shape),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [axes_length]),
+        ],
+        [helper.make_tensor_value_info("Y", TensorProto.FLOAT, declared)],
+        initializer=initializers,
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=8)
+
+
+def unsqueeze_session(model):
+    """Validate and run the graph without relying on runtime optimizations."""
+    import onnxruntime as ort
+
+    onnx.checker.check_model(model, full_check=True)
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    opts.intra_op_num_threads = 1
+    return ort.InferenceSession(model.SerializeToString(), opts, providers=["CPUExecutionProvider"])
+
+
+@pytest.mark.parametrize("default", [None, [0, 1]])
+def test_unsqueeze_uses_runtime_axes_length_without_assuming_positions(default):
+    inferred = shape_infer(runtime_unsqueeze(2, ["N", 3], default=default))
+    dims = value_info_shape(inferred.graph.output[0])
+    assert len(dims) == len(set(dims)) == 4
+    assert all(isinstance(d, str) and d for d in dims)
+    session = unsqueeze_session(inferred)
+    data = np.arange(6, dtype=np.float32).reshape(2, 3)
+    for axes in ([0, 1], [-1, 1]):
+        feeds = {"X": data, "axes": np.array(axes, dtype=np.int64)}
+        (result,) = session.run(None, feeds)
+        np.testing.assert_array_equal(result, np.expand_dims(data, axis=tuple(axes)))
+
+
+@pytest.mark.parametrize("producer", [None, "Add", "Cast"])
+def test_unsqueeze_keeps_shape_data_dependent_on_runtime_axes(producer):
+    """A runtime axis selects a row or column, even when it has a default."""
+    nodes = [helper.make_node("Shape", ["X"], ["shape"])]
+    initializers = []
+    dtype = TensorProto.INT32 if producer == "Cast" else TensorProto.INT64
+    if producer:
+        initializers.append(helper.make_tensor("axis", dtype, [1], [0]))
+        if producer == "Add":
+            initializers.append(helper.make_tensor("zero", TensorProto.INT64, [1], [0]))
+            nodes.append(helper.make_node("Add", ["axis", "zero"], ["axes"]))
+        else:
+            nodes.append(helper.make_node("Cast", ["axis"], ["axes"], to=TensorProto.INT64))
+    axes = "axes" if producer else "axis"
+    nodes.append(helper.make_node("Unsqueeze", ["shape", axes], ["expanded"]))
+    nodes.append(helper.make_node("Neg", ["expanded"], ["Y"]))
+    graph = helper.make_graph(
+        nodes,
+        "runtime_shape_data",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, [2, 3]),
+            helper.make_tensor_value_info("axis", dtype, [1]),
+        ],
+        [helper.make_tensor_value_info("Y", TensorProto.INT64, [None, None])],
+        initializer=initializers,
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=8)
+    inferred = shape_infer(model)
+    session = unsqueeze_session(inferred)
+    dims = value_info_shape(inferred.graph.output[0])
+    assert len(dims) == 2 and all(isinstance(d, str) and d for d in dims)
+    for axis in (0, 1):
+        feeds = {"X": np.zeros((2, 3), dtype=np.float32)}
+        if producer is None or axis != 0:
+            feeds["axis"] = np.array([axis], dtype=np.int32 if producer == "Cast" else np.int64)
+        (result,) = session.run(None, feeds)
+        np.testing.assert_array_equal(result, np.expand_dims([-2, -3], axis=axis))
+
+
+def test_unsqueeze_runtime_axes_preserves_known_dimensions():
+    assert output_shape(runtime_unsqueeze(0, ["N", 3])) == ["N", 3]
+    assert output_shape(runtime_unsqueeze(1, [])) == [1]
+    for default in (None, [0]):
+        model = runtime_unsqueeze("K", ["N", 3], [1, "N", 3], default)
+        assert output_shape(model) == [1, "N", 3]
+
+
 def test_unsqueezed_scalar_dimension_is_a_reshape_target():
     graph = helper.make_graph(
         [

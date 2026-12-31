@@ -134,6 +134,7 @@ def find_matches(graph: Graph, fusion_patterns: dict, used_names: set | None = N
     # Tensors that a rewrite must not detach from their producer: the graph outputs and the inputs of the
     # replacement nodes found so far, which are only added to the graph once every match is collected.
     observed_ids = {id(output) for output in graph.outputs}
+    node_ids = {id(node) for node in graph.nodes}
 
     counter = Counter()
     for node in reversed(graph.nodes):
@@ -150,6 +151,7 @@ def find_matches(graph: Graph, fusion_patterns: dict, used_names: set | None = N
                             )
                             continue
                         pattern_matcher.used_names = used_names
+                        pattern_matcher.node_ids = node_ids
                         match_case = pattern_matcher.rewrite(opset=graph.opset)
                         logger.debug(f"matched pattern {layer_type}")
                         for _, match in match_case.items():

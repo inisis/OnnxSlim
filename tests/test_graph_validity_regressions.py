@@ -220,6 +220,59 @@ class TestGraphValidityRegressions(unittest.TestCase):
             self.assertTrue(matcher.match(second))
             self.assertEqual(matcher.rewrite(), {})
 
+    def test_slice_read_by_slices_in_other_graphs(self):
+        """Slices that read the same Slice can be in different If branches, Loop bodies or the outer graph."""
+
+        def info(name, dtype=TensorProto.FLOAT, shape=(2, 2)):
+            return helper.make_tensor_value_info(name, dtype, shape)
+
+        def crop(start, end, output):
+            return helper.make_node("Slice", ["S", start, end, "one", "one"], [output])
+
+        def if_node(then_node, else_node):
+            branches = [helper.make_graph([n], "branch", [], [info(n.output[0])]) for n in (then_node, else_node)]
+            return helper.make_node("If", ["cond"], ["A"], then_branch=branches[0], else_branch=branches[1])
+
+        def loop(start, end, output):
+            body = helper.make_graph(
+                [
+                    helper.make_node("Identity", ["cond_in"], ["cond_out"]),
+                    crop(start, end, f"{output}_crop"),
+                    helper.make_node("Add", [f"{output}_in", f"{output}_crop"], [f"{output}_out"]),
+                ],
+                "body",
+                [info("i", TensorProto.INT64, []), info("cond_in", TensorProto.BOOL, []), info(f"{output}_in")],
+                [info("cond_out", TensorProto.BOOL, []), info(f"{output}_out")],
+            )
+            return helper.make_node("Loop", ["trips", "", "init"], [output], body=body)
+
+        left, right = crop("zero", "two", "L"), crop("one", "three", "R")
+        for name, nodes, outputs in (
+            ("both-branches", [if_node(left, right)], ["A"]),
+            ("branch-and-outer", [if_node(left, helper.make_node("Neg", ["init"], ["N"])), right], ["A", "R"]),
+            ("two-loops", [loop("zero", "two", "A"), loop("one", "three", "B")], ["A", "B"]),
+            ("loop-and-outer", [loop("zero", "two", "A"), right], ["A", "R"]),
+        ):
+            model = make_model(
+                name,
+                [helper.make_node("Slice", ["X", "zero", "two", "zero", "one"], ["S"]), *nodes],
+                [("X", [3, 3])],
+                [(output, TensorProto.FLOAT, [2, 2]) for output in outputs],
+                {
+                    "zero": np.array([0], dtype=np.int64),
+                    "one": np.array([1], dtype=np.int64),
+                    "two": np.array([2], dtype=np.int64),
+                    "three": np.array([3], dtype=np.int64),
+                    "trips": np.array(2, dtype=np.int64),
+                    "init": np.ones((2, 2), dtype=np.float32),
+                },
+            )
+            model.graph.input.append(info("cond", TensorProto.BOOL, []))
+            for cond in (True, False):
+                with self.subTest(name=name, cond=cond):
+                    feeds = {"X": np.arange(9, dtype=np.float32).reshape(3, 3), "cond": np.array(cond)}
+                    self.assert_slim_preserves(model, feeds)
+
     def test_slice_shape_inference_handles_empty_and_reverse_ranges(self):
         empty = make_model(
             "empty-slice",

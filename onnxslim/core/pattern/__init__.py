@@ -110,6 +110,8 @@ class PatternMatcher:
     max_opset: Optional[int] = None
     # Tensor names taken anywhere in the model, set by the fusion pass before a rewrite.
     used_names: Optional[set] = None
+    # Ids of the nodes in the graph or subgraph being fused, set by the fusion pass before a rewrite.
+    node_ids: Optional[set] = None
 
     def __init__(self, pattern, priority):
         """Initialize the PatternMatcher with a given pattern and priority, and prepare node references and output

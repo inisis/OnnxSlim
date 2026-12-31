@@ -74,6 +74,9 @@ class InferenceContext:
             prefix: Prefix for generated symbolic dimension names.
         """
         self.out_mp_ = out_mp
+        self.local_functions_ = {
+            (f.domain, f.name, getattr(f, "overload", "")) for f in out_mp.functions
+        }
         self.int_max_ = int_max
         self.auto_merge_ = auto_merge
         self.guess_output_rank_ = guess_output_rank
@@ -550,9 +553,16 @@ class InferenceContext:
             dst_tensor_type.CopyFrom(src_tensor_type)
 
     # ONNX inference helpers
+    def dispatch_op_type(self, node):
+        """Model-local functions have their own semantics, even for familiar names."""
+        if self.local_functions_ and (node.domain, node.op_type, getattr(node, "overload", "")) in self.local_functions_:
+            return None
+        return node.op_type
+
     def onnx_infer_single_node(self, node):
         """Performs ONNX shape inference for a single node."""
-        skip_infer = node.op_type in {
+        op_type = self.dispatch_op_type(node)
+        skip_infer = op_type in {
             "If",
             "Loop",
             "Scan",
@@ -589,12 +599,12 @@ class InferenceContext:
         if not skip_infer:
             initializers = []
             if (get_opset(self.out_mp_) >= 9) and (
-                node.op_type == "Unsqueeze"
-                or node.op_type == "ReduceMax"
-                or node.op_type == "ReduceMean"
-                or node.op_type == "DFT"
-                or node.op_type == "ReduceL2"
-                or node.op_type == "ReduceMin"
+                op_type == "Unsqueeze"
+                or op_type == "ReduceMax"
+                or op_type == "ReduceMean"
+                or op_type == "DFT"
+                or op_type == "ReduceL2"
+                or op_type == "ReduceMin"
             ):
                 initializers = [
                     materialize(self.initializers_[name])
@@ -603,7 +613,7 @@ class InferenceContext:
                 ]
 
             if (
-                node.op_type
+                op_type
                 in {
                     "Add",
                     "Sub",
@@ -620,7 +630,7 @@ class InferenceContext:
                 vi = self.known_vi_[node.output[0]]
                 out_rank = len(get_shape_from_type_proto(vi.type))
                 in_shapes = [self.get_shape(node, i) for i in range(len(node.input))]
-                for d in range(out_rank - (2 if node.op_type in {"MatMul", "MatMulInteger", "MatMulInteger16"} else 0)):
+                for d in range(out_rank - (2 if op_type in {"MatMul", "MatMulInteger", "MatMulInteger16"} else 0)):
                     in_dims = [s[len(s) - out_rank + d] for s in in_shapes if len(s) + d >= out_rank]
                     if len(in_dims) > 1:
                         self.check_merged_dims(in_dims, allow_broadcast=True)
@@ -637,6 +647,9 @@ class InferenceContext:
             kwargs["opset_imports"] = self.out_mp_.opset_import
             kwargs["ir_version"] = self.out_mp_.ir_version
 
+            if op_type is None:
+                # The function body can call other functions in the same model.
+                kwargs["functions"] = self.out_mp_.functions
             model = helper.make_model(tmp_graph, **kwargs)
             model = shape_inference.infer_shapes(model)
 

@@ -1211,3 +1211,50 @@ def test_squeeze_13_preserves_declared_shape_for_empty_or_symbolic_axes_length(
 
     onnx.checker.check_model(inferred, full_check=True)
     assert value_info_shape(inferred.graph.output[0]) == declared_shape
+
+
+@pytest.mark.parametrize("name", ["ReduceProd", "Flatten", "ReduceMean"])
+def test_local_function_shape_uses_body_instead_of_builtin_name(name):
+    """The local function always reduces axis 1, regardless of its name."""
+    ort = pytest.importorskip("onnxruntime")
+    opsets = [helper.make_opsetid("", 18)]
+    function = helper.make_function(
+        "local.test",
+        name,
+        ["x"],
+        ["y"],
+        [
+            helper.make_node("Constant", [], ["axes"], value_ints=[1]),
+            helper.make_node("ReduceMean", ["x", "axes"], ["y"], keepdims=0),
+        ],
+        opsets,
+    )
+    graph = helper.make_graph(
+        [
+            helper.make_node(name, ["X"], ["Y"], domain="local.test"),
+            helper.make_node("Shape", ["Y"], ["dims"]),
+            helper.make_node("ReduceProd", ["dims"], ["size"], keepdims=0),
+            helper.make_node("Cast", ["size"], ["scale"], to=TensorProto.FLOAT),
+            helper.make_node("Mul", ["X", "scale"], ["Z"]),
+        ],
+        "function_shape",
+        [helper.make_tensor_value_info("X", TensorProto.FLOAT, [2, 3, 4])],
+        [helper.make_tensor_value_info("Z", TensorProto.FLOAT, [2, 3, 4])],
+    )
+    model = helper.make_model(
+        graph,
+        functions=[function],
+        opset_imports=opsets + [helper.make_opsetid("local.test", 1)],
+        ir_version=9,
+    )
+    from onnxslim.core.shape_inference import ShapeInferencer
+
+    inferred = ShapeInferencer.infer_shapes(copy.deepcopy(model))
+    result = next(vi for vi in inferred.graph.value_info if vi.name == "Y")
+    assert value_info_shape(result) == [2, 4]
+
+    data = np.arange(1, 25, dtype=np.float32).reshape(2, 3, 4)
+    for candidate in (model, onnxslim.slim(copy.deepcopy(model))):
+        onnx.checker.check_model(candidate, full_check=True)
+        session = ort.InferenceSession(candidate.SerializeToString(), providers=["CPUExecutionProvider"])
+        np.testing.assert_array_equal(session.run(None, {"X": data})[0], data * 8)

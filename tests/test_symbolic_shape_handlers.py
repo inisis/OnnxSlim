@@ -421,6 +421,54 @@ def test_reduce_prod_propagates_symbolic_dimension_product(opset, keepdims, axes
     assert output_shape(model) == ["3*H*N"]
 
 
+def runtime_unsqueeze(axes_length, input_shape, declared=None, default=None):
+    """Build an opset 13 Unsqueeze with a runtime axes input."""
+    initializers = []
+    if default is not None:
+        initializers.append(numpy_helper.from_array(np.array(default, dtype=np.int64), "axes"))
+    graph = helper.make_graph(
+        [helper.make_node("Unsqueeze", ["X", "axes"], ["Y"])],
+        "runtime_unsqueeze",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, input_shape),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, [axes_length]),
+        ],
+        [helper.make_tensor_value_info("Y", TensorProto.FLOAT, declared)],
+        initializer=initializers,
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=8)
+
+
+@pytest.mark.parametrize("default", [None, [0, 1]])
+def test_unsqueeze_uses_runtime_axes_length_without_assuming_positions(default):
+    import onnxruntime as ort
+
+    inferred = shape_infer(runtime_unsqueeze(2, ["N", 3], default=default))
+    dims = value_info_shape(inferred.graph.output[0])
+    assert len(dims) == len(set(dims)) == 4
+    assert all(isinstance(d, str) and d for d in dims)
+    onnx.checker.check_model(inferred, full_check=True)
+
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 1
+    session = ort.InferenceSession(
+        inferred.SerializeToString(), opts, providers=["CPUExecutionProvider"]
+    )
+    data = np.arange(6, dtype=np.float32).reshape(2, 3)
+    for axes in ([0, 1], [-1, 1]):
+        feeds = {"X": data, "axes": np.array(axes, dtype=np.int64)}
+        (result,) = session.run(None, feeds)
+        np.testing.assert_array_equal(result, np.expand_dims(data, axis=tuple(axes)))
+
+
+def test_unsqueeze_runtime_axes_preserves_known_dimensions():
+    assert output_shape(runtime_unsqueeze(0, ["N", 3])) == ["N", 3]
+    assert output_shape(runtime_unsqueeze(1, [])) == [1]
+    for default in (None, [0]):
+        model = runtime_unsqueeze("K", ["N", 3], [1, "N", 3], default)
+        assert output_shape(model) == [1, "N", 3]
+
+
 def test_unsqueezed_scalar_dimension_is_a_reshape_target():
     graph = helper.make_graph(
         [

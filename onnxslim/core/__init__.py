@@ -185,7 +185,7 @@ def optimize(
 
 def convert_data_format(model: onnx.ModelProto, dtype: str) -> onnx.ModelProto:
     """Convert ONNX model data format to specified dtype, supporting 'fp16' and 'fp32'."""
-    dtype = dtype.replace("float", "fp")
+    dtype = {"float16": "fp16", "float32": "fp32"}.get(dtype, dtype)
     if dtype == "fp16":
         from onnxconverter_common import float16
 

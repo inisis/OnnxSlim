@@ -378,8 +378,8 @@ class TestCoreFunctions:
         model = TestModelCreation.create_simple_conv_model()
         model = convert_data_format(model, "float16")
         assert model.graph.input[0].type.tensor_type.elem_type == onnx.TensorProto.FLOAT16
-        with pytest.raises(ValueError):
-            convert_data_format(model, "int8")
+        with pytest.raises(ValueError, match="bfloat16"):
+            convert_data_format(model, "bfloat16")
 
     def test_convert_data_format_fp32_converts_subgraphs(self):
         """The bodies of If and Loop are converted together with the main graph."""

@@ -71,6 +71,12 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.pytest.ini_options]
+markers = [
+    "timm_large: run large TIMM models with limited concurrency",
+    "timm_heavy: run memory-intensive TIMM models in pairs",
+    "timm_serial: run high-memory TIMM models one at a time",
+    "timm_giant: optional giant TIMM models for manual runs",
+]
 testpaths = [
     "tests/test_onnxslim.py",
     "tests/test_modelzoo.py",

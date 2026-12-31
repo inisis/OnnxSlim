@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 18 * * *" # Runs at 6:00 PM UTC every day, which is 2:00 AM Beijing Time the next day
   workflow_dispatch:
+    inputs:
+      include_timm_giants:
+        description: "Also run giant TIMM models one at a time"
+        type: boolean
+        default: false
 
 jobs:
   benchmark:
@@ -42,7 +47,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip wheel setuptools
           pip install .
-          pip install pytest pytest-xdist onnxruntime timm torchvision --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu
+          pip install pytest pytest-xdist onnxruntime onnxscript timm torchvision --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu
 
       - name: timm test
         # pytest-xdist already runs models in parallel across CPU cores.
@@ -50,6 +55,7 @@ jobs:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
+          TIMM_INCLUDE_GIANTS: ${{ inputs.include_timm_giants && 'true' || 'false' }}
         run: |
           python tests/test_onnx_nets.py
 

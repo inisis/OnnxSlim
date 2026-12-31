@@ -13,22 +13,24 @@ THRESHOLD = int(os.getenv("ONNXSLIM_THRESHOLD")) if os.getenv("ONNXSLIM_THRESHOL
 
 def tie_weights(graph):
     """Tie weights in a computational graph to reduce the number of parameters."""
-    tensor_map = graph.tensors()
-    constant_tensors = [tensor for tensor in tensor_map.values() if isinstance(tensor, gs.Constant)]
+    graphs = [graph, *graph.subgraphs(recursive=True)]
+    tensors = [tensor for current_graph in graphs for tensor in current_graph.tensors().values()]
+    constant_tensors = [tensor for tensor in tensors if isinstance(tensor, gs.Constant)]
 
-    sub_graphs = graph.subgraphs(recursive=True)
-    sub_graphs_constant_tensors = [
-        [tensor for name, tensor in sub_graph.tensors().items() if isinstance(tensor, gs.Constant)]
-        for sub_graph in sub_graphs
-    ]
+    tensors_by_name = defaultdict(list)
+    for tensor in tensors:
+        tensors_by_name[tensor.name].append(tensor)
 
-    constant_tensors.extend([tensor for tensors in sub_graphs_constant_tensors for tensor in tensors])
+    def is_name_reused(constant_tensor):
+        """Check if another subgraph uses the name of the constant for a different tensor."""
+        same_name = tensors_by_name[constant_tensor.name]
+        return any(tensor is not constant_tensor and tensor != constant_tensor for tensor in same_name)
 
     constant_by_shape = defaultdict(list)
 
     for constant_tensor in constant_tensors:
         shape = tuple(constant_tensor.shape)
-        if np.prod(shape) < THRESHOLD:
+        if np.prod(shape) < THRESHOLD and not is_name_reused(constant_tensor):
             constant_by_shape[shape].append(constant_tensor)
 
     for nodes in constant_by_shape.values():

@@ -614,6 +614,48 @@ class TestGraphValidityRegressions(unittest.TestCase):
                 session = ort.InferenceSession(optimized.SerializeToString(), providers=["CPUExecutionProvider"])
                 np.testing.assert_allclose(expected, session.run(None, feeds))
 
+    def test_weight_tying_keeps_constants_with_reused_names(self):
+        """Two branches can use the same names for different tensors."""
+
+        def branch(output, nodes, **initializers):
+            return helper.make_graph(
+                nodes,
+                output,
+                [],
+                [helper.make_tensor_value_info(output, TensorProto.FLOAT, [2])],
+                [helper.make_tensor(key, TensorProto.FLOAT, [2], value) for key, value in initializers.items()],
+            )
+
+        def scale_and_shift(output, scale, offset):
+            nodes = [
+                helper.make_node("Mul", ["X", "scale"], ["scaled"]),
+                helper.make_node("Add", ["scaled", "offset"], [output]),
+            ]
+            return branch(output, nodes, scale=scale, offset=offset)
+
+        computed = [helper.make_node("Mul", ["X", "W"], ["T"]), helper.make_node("Neg", ["T"], ["A"])]
+        constant = [helper.make_node("Mul", ["X", "T"], ["B"])]
+        cases = {
+            "constants": (scale_and_shift("A", [1, 2], [3, 3]), scale_and_shift("B", [3, 3], [5, 1])),
+            "constant and node output": (branch("A", computed, W=[2, 3]), branch("B", constant, T=[2, 3])),
+        }
+        for name, branches in cases.items():
+            for then_branch, else_branch in (branches, branches[::-1]):
+                with self.subTest(name=name, then_branch=then_branch.name):
+                    model = make_model(
+                        "reused-names",
+                        [
+                            helper.make_node("ReduceSum", ["X"], ["sum"], keepdims=0),
+                            helper.make_node("Greater", ["sum", "zero"], ["cond"]),
+                            helper.make_node("If", ["cond"], ["Y"], then_branch=then_branch, else_branch=else_branch),
+                        ],
+                        [("X", [2])],
+                        [("Y", TensorProto.FLOAT, [2])],
+                        {"zero": np.array(0, dtype=np.float32)},
+                    )
+                    self.assert_slim_preserves(model, {"X": np.array([1, 2], dtype=np.float32)})
+                    self.assert_slim_preserves(model, {"X": np.array([-1, -2], dtype=np.float32)})
+
     def test_subexpression_elimination_keeps_independent_random_draws(self):
         # Two RandomNormalLike nodes on the same input are two independent samples.
         shape = [1, 8]

@@ -1345,12 +1345,28 @@ class Graph:
                     # in the parent graph, so we rebind the producer nodes of the subgraph outputs to point
                     # to the output tensors of the If instead.
                     node_outputs = list(node.outputs)
+                    bound_outputs = {}
                     for node_out, subgraph_out in zip(node_outputs, subgraph.outputs):
                         node_out.inputs.clear()
+                        if isinstance(subgraph_out, Constant):
+                            # An initializer has no producer that could be rebound.
+                            subgraph.nodes.append(Node("Constant", attrs={"value": subgraph_out}, outputs=[node_out]))
+                            continue
+                        if id(subgraph_out) in bound_outputs:
+                            # The branch returns this tensor more than once, its producer is already rebound.
+                            first_out = bound_outputs[id(subgraph_out)]
+                            subgraph.nodes.append(Node("Identity", inputs=[first_out], outputs=[node_out]))
+                            continue
+                        bound_outputs[id(subgraph_out)] = node_out
                         for producer in subgraph_out.inputs:
                             for tensor_idx, out_tensor in enumerate(producer.outputs):
                                 if out_tensor == subgraph_out:
                                     producer.outputs[tensor_idx] = node_out
+                        # Other nodes of the subgraph may read the output as well.
+                        for consumer in list(subgraph_out.outputs):
+                            for tensor_idx, in_tensor in enumerate(consumer.inputs):
+                                if in_tensor is subgraph_out:
+                                    consumer.inputs[tensor_idx] = node_out
 
                     # Copy subgraph nodes into parent graph at the index of the If.
                     del self.nodes[index]

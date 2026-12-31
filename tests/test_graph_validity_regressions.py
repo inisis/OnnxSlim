@@ -656,6 +656,44 @@ class TestGraphValidityRegressions(unittest.TestCase):
                     self.assert_slim_preserves(model, {"X": np.array([1, 2], dtype=np.float32)})
                     self.assert_slim_preserves(model, {"X": np.array([-1, -2], dtype=np.float32)})
 
+    def test_weight_tying_keeps_loop_constants_with_reused_names(self):
+        """Two Loop bodies can use the same names for different tensors."""
+
+        def body(name, scale, offset):
+            return helper.make_graph(
+                [
+                    helper.make_node("Identity", ["cond_in"], ["cond_out"]),
+                    helper.make_node("Mul", ["state_in", "scale"], ["scaled"]),
+                    helper.make_node("Add", ["scaled", "offset"], ["state_out"]),
+                ],
+                name,
+                [
+                    helper.make_tensor_value_info("iteration", TensorProto.INT64, []),
+                    helper.make_tensor_value_info("cond_in", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("state_in", TensorProto.FLOAT, [2]),
+                ],
+                [
+                    helper.make_tensor_value_info("cond_out", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("state_out", TensorProto.FLOAT, [2]),
+                ],
+                [
+                    helper.make_tensor("scale", TensorProto.FLOAT, [2], scale),
+                    helper.make_tensor("offset", TensorProto.FLOAT, [2], offset),
+                ],
+            )
+
+        model = make_model(
+            "reused-names-in-loops",
+            [
+                helper.make_node("Loop", ["trips", "", "X"], ["A"], body=body("first", [1, 2], [3, 3])),
+                helper.make_node("Loop", ["trips", "", "X"], ["B"], body=body("second", [3, 3], [5, 1])),
+            ],
+            [("X", [2])],
+            [("A", TensorProto.FLOAT, [2]), ("B", TensorProto.FLOAT, [2])],
+            {"trips": np.array(2, dtype=np.int64)},
+        )
+        self.assert_slim_preserves(model, {"X": np.array([1, 2], dtype=np.float32)})
+
     def test_subexpression_elimination_keeps_independent_random_draws(self):
         # Two RandomNormalLike nodes on the same input are two independent samples.
         shape = [1, 8]

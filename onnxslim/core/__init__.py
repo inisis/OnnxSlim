@@ -185,6 +185,7 @@ def optimize(
 
 def convert_data_format(model: onnx.ModelProto, dtype: str) -> onnx.ModelProto:
     """Convert ONNX model data format to specified dtype, supporting 'fp16' and 'fp32'."""
+    dtype = {"float16": "fp16", "float32": "fp32"}.get(dtype, dtype)
     if dtype == "fp16":
         from onnxconverter_common import float16
 
@@ -229,6 +230,8 @@ def convert_data_format(model: onnx.ModelProto, dtype: str) -> onnx.ModelProto:
 
         graph.cleanup(remove_unused_graph_inputs=True).toposort()
         model = gs.export_onnx(graph)
+    else:
+        raise ValueError(f"Unsupported dtype: {dtype}")
 
     return model
 

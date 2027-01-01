@@ -373,6 +373,14 @@ class TestCoreFunctions:
 
         assert fp32_model is not None
 
+    def test_convert_data_format_dtype_names(self):
+        """Test the numpy-style names and unsupported values."""
+        model = TestModelCreation.create_simple_conv_model()
+        model = convert_data_format(model, "float16")
+        assert model.graph.input[0].type.tensor_type.elem_type == onnx.TensorProto.FLOAT16
+        with pytest.raises(ValueError, match="bfloat16"):
+            convert_data_format(model, "bfloat16")
+
     def test_convert_data_format_fp32_converts_subgraphs(self):
         """The bodies of If and Loop are converted together with the main graph."""
 

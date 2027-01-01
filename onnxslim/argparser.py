@@ -110,7 +110,11 @@ class ModificationArguments:
         },
     )
     dtype: Optional[str] = field(
-        default=None, metadata={"help": "convert data format to fp16 or fp32.", "choices": ["fp16", "fp32"]}
+        default=None,
+        metadata={
+            "help": "convert data format to fp16 or fp32, float16 and float32 are accepted as aliases.",
+            "choices": ["fp16", "fp32", "float16", "float32"],
+        },
     )
     save_as_external_data: bool = field(
         default=False, metadata={"help": "split onnx as model and weight, default False."}

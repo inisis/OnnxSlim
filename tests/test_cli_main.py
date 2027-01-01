@@ -7,7 +7,7 @@ import onnx
 import pytest
 
 from onnxslim.cli._main import main, slim
-from onnxslim.core import shape_infer
+from onnxslim.core import convert_data_format, shape_infer
 from onnxslim.utils import is_onnxruntime_available
 
 # Skip tests if onnxruntime is not available
@@ -274,6 +274,26 @@ class TestCliMainEntryPoint:
                 # Load the output model and verify
                 output_model = onnx.load(output_path)
                 assert output_model.graph.input[0].type.tensor_type.elem_type == onnx.TensorProto.FLOAT16
+
+    @pytest.mark.parametrize(
+        "source, dtype, expected",
+        [
+            ("fp32", "float16", onnx.TensorProto.FLOAT16),
+            ("fp16", "float32", onnx.TensorProto.FLOAT),
+        ],
+    )
+    def test_main_with_dtype_aliases(self, source, dtype, expected):
+        """Test that --dtype accepts float16 and float32."""
+        with tempfile.TemporaryDirectory() as tempdir:
+            input_path = os.path.join(tempdir, "input.onnx")
+            output_path = os.path.join(tempdir, "output.onnx")
+            onnx.save(convert_data_format(create_test_model(), source), input_path)
+
+            with patch("sys.argv", ["onnxslim", input_path, output_path, "--dtype", dtype]):
+                assert main() == 0
+
+            output_model = onnx.load(output_path)
+            assert output_model.graph.input[0].type.tensor_type.elem_type == expected
 
     def test_main_with_no_shape_infer(self):
         """Test main function with no shape inference."""

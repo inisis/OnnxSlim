@@ -257,6 +257,166 @@ def test_reduce_sum_with_multiple_runtime_axes_falls_back_to_onnx():
     assert output_shape(model) == onnx_output_shape(model) == ["R"]
 
 
+REDUCTIONS = (
+    "ReduceMean",
+    "ReduceMin",
+    "ReduceMax",
+    "ReduceL1",
+    "ReduceL2",
+    "ReduceLogSum",
+    "ReduceLogSumExp",
+    "ReduceSumSquare",
+)
+
+
+def reduction_graph(op, *, axes, shape, keepdims, noop=0, opset=18, mode="initializer"):
+    """Keep the reduction intermediate unannotated and exercise its consumers."""
+    inputs = [helper.make_tensor_value_info("X", TensorProto.FLOAT, shape)]
+    names = ["X"]
+    attrs = {"keepdims": keepdims}
+    constants = []
+    nodes = []
+    if opset < 18:
+        if axes is not None:
+            attrs["axes"] = axes
+    else:
+        attrs["noop_with_empty_axes"] = noop
+        if mode == "omitted":
+            names.append("")
+        elif mode == "runtime":
+            names.append("axes")
+            inputs.append(helper.make_tensor_value_info("axes", TensorProto.INT64, [axes]))
+        elif axes is not None:
+            names.append("axes")
+            tensor = numpy_helper.from_array(np.asarray(axes, dtype=np.int64), name="axes")
+            if mode == "constant":
+                nodes.append(helper.make_node("Constant", [], ["axes"], value=tensor))
+            else:
+                constants.append(tensor)
+    nodes.extend(
+        [
+            helper.make_node(op, names, ["Y"], **attrs),
+            helper.make_node("Shape", ["Y"], ["S"]),
+        ]
+    )
+    graph = helper.make_graph(
+        nodes, op, inputs,
+        [helper.make_tensor_value_info("S", TensorProto.INT64, [None])],
+        initializer=constants,
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+
+
+def infer_reduction(model):
+    from onnxslim.core.shape_inference import ShapeInferencer
+
+    onnx.checker.check_model(model, full_check=True)
+    inferred = ShapeInferencer.infer_shapes(model)
+    onnx.checker.check_model(inferred, full_check=True)
+    vi = next(v for v in inferred.graph.value_info if v.name == "Y")
+    assert vi.type.tensor_type.elem_type == TensorProto.FLOAT
+    assert vi.type.tensor_type.HasField("shape")
+    shape = value_info_shape(vi)
+    assert value_info_shape(inferred.graph.output[0]) == [len(shape)]
+    return shape
+
+
+@pytest.mark.parametrize("op", REDUCTIONS)
+@pytest.mark.parametrize(
+    "mode,axes,keepdims,noop,expected",
+    [
+        ("initializer", [0, -1], 1, 0, [1, 3, "H", 1]),
+        ("constant", [1, -1], 0, 0, ["N", "H"]),
+        ("initializer", [], 0, 0, []),
+        ("initializer", [], 0, 1, ["N", 3, "H", 5]),
+        ("omitted", None, 1, 0, [1, 1, 1, 1]),
+        ("omitted", None, 0, 1, ["N", 3, "H", 5]),
+        ("initializer", None, 0, 0, []),
+        ("runtime", 0, 1, 0, [1, 1, 1, 1]),
+        ("runtime", 0, 0, 1, ["N", 3, "H", 5]),
+    ],
+)
+def test_reduction_known_axes(op, mode, axes, keepdims, noop, expected):
+    model = reduction_graph(
+        op, axes=axes, shape=["N", 3, "H", 5], keepdims=keepdims, noop=noop, mode=mode
+    )
+    assert infer_reduction(model) == expected
+
+
+@pytest.mark.parametrize("op", REDUCTIONS)
+@pytest.mark.parametrize("keepdims,length", [(1, 1), (0, 1), (1, "K")])
+def test_reduction_runtime_axes(op, keepdims, length):
+    model = reduction_graph(
+        op, axes=length, shape=["B", 1, "T", 32], keepdims=keepdims, mode="runtime"
+    )
+    shape = infer_reduction(model)
+    if keepdims:
+        # Regardless of the chosen axis a singleton stays a singleton.
+        assert len(shape) == 4 and shape[1] == 1
+        del shape[1]
+    assert len(shape) == 3
+    assert all(isinstance(dim, str) and dim for dim in shape)
+    assert len(set(shape)) == 3 and set(shape).isdisjoint({"B", "T", "K"})
+
+
+@pytest.mark.parametrize("op", REDUCTIONS)
+def test_reduction_legacy_axes_agree_with_native_onnx(op):
+    model = reduction_graph(op, axes=[-1, 0], shape=["B", 3, "T", 4], keepdims=0, opset=13)
+    native = onnx.shape_inference.infer_shapes(model)
+    vi = next(v for v in native.graph.value_info if v.name == "Y")
+    assert infer_reduction(model) == value_info_shape(vi) == [3, "T"]
+
+
+@pytest.mark.parametrize("op", REDUCTIONS)
+def test_reduction_of_scalar(op):
+    model = reduction_graph(op, axes=None, shape=[], keepdims=1)
+    assert infer_reduction(model) == []
+
+
+def test_reduction_overridable_initializer_is_not_a_constant():
+    model = reduction_graph(
+        "ReduceMean", axes=1, shape=["B", "T", 16], keepdims=0, mode="runtime"
+    )
+    model.graph.initializer.append(numpy_helper.from_array(np.array([1], dtype=np.int64), name="axes"))
+    dims = infer_reduction(model)
+    assert len(dims) == 2
+    assert all(isinstance(dim, str) and dim not in {"B", "T"} for dim in dims)
+
+
+@pytest.mark.parametrize("op", REDUCTIONS)
+def test_runtime_reduction_geometry_matches_ort(op):
+    ort = pytest.importorskip("onnxruntime")
+    model = reduction_graph(
+        op, axes=1, shape=["B", 1, "T", 4], keepdims=1, mode="runtime"
+    )
+    model.ir_version = 8
+    symbolic = infer_reduction(model)
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    data = np.ones((2, 1, 3, 4), dtype=np.float32)
+    for axis in (0, 1, -2, -1):
+        feed = {"X": data, "axes": np.array([axis], dtype=np.int64)}
+        actual = session.run(["S"], feed)[0].tolist()
+        assert len(actual) == len(symbolic)
+        assert all(d == size for d, size in zip(symbolic, actual) if isinstance(d, int))
+        expected = list(data.shape)
+        expected[axis] = 1
+        assert actual == expected
+
+
+def test_ambiguous_runtime_axes_do_not_erase_declared_output():
+    graph = helper.make_graph(
+        [helper.make_node("ReduceMean", ["X", "axes"], ["Y"], keepdims=0)],
+        "dynamic",
+        [
+            helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H"]),
+            helper.make_tensor_value_info("axes", TensorProto.INT64, ["K"]),
+        ],
+        [helper.make_tensor_value_info("Y", TensorProto.FLOAT, ["R"])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    assert output_shape(model) == ["R"]
+
+
 def reduce_prod_model(inputs, output_shape, axes_input=None, axes_length=2, opset=18, **attrs):
     """Build a ReduceProd model whose Flatten branch only stays symbolic without a whole-graph fallback."""
     graph_inputs = [helper.make_tensor_value_info("X", TensorProto.FLOAT, ["N", 3, "H", 5])]

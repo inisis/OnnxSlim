@@ -1055,6 +1055,130 @@ def test_slim_slices_an_empty_axis_like_onnxruntime(start, end, step):
         np.testing.assert_array_equal(slimmed.run(None, feeds)[0], original.run(None, feeds)[0])
 
 
+def computed_slice_model(divisor, start, end, step):
+    """Return a model that flattens ``x[N // divisor + start : N // divisor + end : step]`` for an axis of length N."""
+    return helper.make_model(
+        helper.make_graph(
+            [
+                helper.make_node("Shape", ["x"], ["x_shape"]),
+                helper.make_node("Gather", ["x_shape", "axis"], ["length"]),
+                helper.make_node("Div", ["length", "divisor"], ["center"]),
+                helper.make_node("Add", ["center", "start_offset"], ["start"]),
+                helper.make_node("Add", ["center", "end_offset"], ["end"]),
+                helper.make_node("Slice", ["x", "start", "end", "axis", "step"], ["sliced"]),
+                helper.make_node("Shape", ["sliced"], ["sliced_shape"]),
+                helper.make_node("ReduceProd", ["sliced_shape"], ["count"], keepdims=1),
+                helper.make_node("Reshape", ["sliced", "count"], ["y"]),
+            ],
+            "computed-slice",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["N", 3])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [None])],
+            [
+                numpy_helper.from_array(np.array([value], dtype=np.int64), name)
+                for name, value in (
+                    ("axis", 0),
+                    ("divisor", divisor),
+                    ("start_offset", start),
+                    ("end_offset", end),
+                    ("step", step),
+                )
+            ],
+        ),
+        opset_imports=[helper.make_opsetid("", 18)],
+        ir_version=8,
+    )
+
+
+@pytest.mark.parametrize(
+    "divisor, start, end, step",
+    [
+        (1, -4, 0, 1),
+        (1, -2, 0, 1),
+        (1, -4, -1, 2),
+        (1, -4, -2, -1),
+        (2, -2, 2, 1),
+        (2, 0, 3, 1),
+        (2, 0, -2, 1),
+    ],
+)
+def test_slim_slices_a_short_axis_with_computed_bounds_like_onnxruntime(divisor, start, end, step):
+    """The axis may be shorter than the distance between the start and the end, so the size is not a constant."""
+    import onnxruntime as ort
+
+    model = computed_slice_model(divisor, start, end, step)
+    original, slimmed = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"])
+        for m in (model, onnxslim.slim(copy.deepcopy(model)))
+    )
+
+    for size in (1, 2, 3, 4, 9):
+        feeds = {"x": np.arange(3 * size, dtype=np.float32).reshape(size, 3)}
+        np.testing.assert_array_equal(slimmed.run(None, feeds)[0], original.run(None, feeds)[0])
+
+
+@pytest.mark.parametrize("divisor, start, end", [(1, -1, 0), (2, 0, 1)])
+def test_slice_of_one_element_with_computed_bounds_keeps_its_size(divisor, start, end):
+    inferred = shape_infer(computed_slice_model(divisor, start, end, 1))
+
+    shapes = {info.name: value_info_shape(info) for info in inferred.graph.value_info}
+    assert shapes["sliced"] == [1, 3]
+
+
+@pytest.mark.parametrize("length, start", [("M", -4), (5, -4), (200, -1)])
+def test_slim_slices_with_bounds_from_another_input_like_onnxruntime(length, start):
+    """The bounds ``N + start`` and ``N`` can lie outside an axis that does not depend on N, which may also be 0."""
+    import onnxruntime as ort
+
+    model = computed_slice_model(1, start, 0, 1)
+    model.graph.node[0].input[0] = "other"
+    model.graph.input[0].CopyFrom(helper.make_tensor_value_info("x", TensorProto.FLOAT, [length, 3]))
+    model.graph.input.append(helper.make_tensor_value_info("other", TensorProto.FLOAT, ["N"]))
+    original, slimmed = (
+        ort.InferenceSession(m.SerializeToString(), providers=["CPUExecutionProvider"])
+        for m in (model, onnxslim.slim(copy.deepcopy(model)))
+    )
+
+    rows = 5 if length == "M" else length
+    for size in (0, 1, 3, 5, 7, 12):
+        feeds = {"x": np.arange(3 * rows, dtype=np.float32).reshape(rows, 3), "other": np.zeros(size, dtype=np.float32)}
+        np.testing.assert_array_equal(slimmed.run(None, feeds)[0], original.run(None, feeds)[0])
+
+
+def test_slice_with_bounds_that_divide_by_a_computed_value():
+    """The bounds ``4 // (N - 2)`` and ``4 // (N - 2) + 1`` have no value for N = 2."""
+    model = computed_slice_model(1, 0, 1, 1)
+    model.graph.input[0].CopyFrom(helper.make_tensor_value_info("x", TensorProto.FLOAT, [8, 3]))
+    model.graph.input.append(helper.make_tensor_value_info("other", TensorProto.FLOAT, ["N"]))
+    model.graph.initializer.extend(
+        numpy_helper.from_array(np.array([value], dtype=np.int64), name) for name, value in (("two", 2), ("four", 4))
+    )
+    model.graph.node[0].input[0] = "other"
+    model.graph.node[2].CopyFrom(helper.make_node("Div", ["four", "difference"], ["center"]))
+    model.graph.node.insert(2, helper.make_node("Sub", ["length", "two"], ["difference"]))
+
+    inferred = shape_infer(model)
+
+    shapes = {info.name: value_info_shape(info) for info in inferred.graph.value_info}
+    # The flattened size is only known when the symbolic shape inference has finished
+    assert shapes["y"] == [f"3*{shapes['sliced'][0]}"]
+
+
+@pytest.mark.parametrize("start, folds", [(-4, False), (-1, True)])
+def test_slice_of_a_downsampled_axis_with_computed_bounds(start, folds):
+    """A feature map of an image with 32 to 127 pixels has 1 to 3 rows, so it has no 4 last rows."""
+    model = computed_slice_model(1, start, 0, 1)
+    model.graph.node[0].input[0] = model.graph.node[5].input[0] = "features"
+    model.graph.node.insert(0, helper.make_node("MaxPool", ["image"], ["features"], kernel_shape=[32], strides=[32]))
+    model.graph.input[0].CopyFrom(helper.make_tensor_value_info("image", TensorProto.FLOAT, [1, 3, "H"]))
+    axis = next(i for i in model.graph.initializer if i.name == "axis")
+    axis.CopyFrom(numpy_helper.from_array(np.array([2], dtype=np.int64), "axis"))
+
+    inferred = shape_infer(model)
+
+    shapes = {info.name: value_info_shape(info) for info in inferred.graph.value_info}
+    assert isinstance(shapes["sliced"][2], int) == folds
+
+
 @pytest.mark.parametrize("start, expected", [(-1, 1), (0, "N"), (2, "Max(0, N - 2)"), (-4, "Min(4, N)")])
 def test_slice_to_the_end_keeps_simple_sizes(start, expected):
     model = helper.make_model(

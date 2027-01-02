@@ -25,6 +25,27 @@ from ...utils import (
 logger = logging.getLogger(__name__)
 
 
+def slice_size(size, start, end, step) -> int:
+    """Return the number of elements of a slice when all values are known."""
+    size = int(size)
+    # Python drops a start before the axis when going backwards, ONNX moves it to the first element
+    return len(range(*slice(max(int(start), -size), int(end), int(step)).indices(size)))
+
+
+def has_size_on_short_axes(expected, dim, start, end, step) -> bool:
+    """Check with small values for the symbols that a slice with computed bounds has the expected size."""
+    # The larger values give short axes too, when the input was downsampled
+    for value in (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128):
+        size, first, last = values = [
+            expr.subs(dict.fromkeys(expr.free_symbols, value)) for expr in map(sympy.sympify, (dim, start, end))
+        ]
+        if not all(number.is_finite for number in values):
+            return False
+        if size > 0 and slice_size(size, first, last, step) != expected:
+            return False
+    return True
+
+
 class SliceHandler(ShapeHandler):
     """Handler for Slice operator."""
 
@@ -122,14 +143,12 @@ class SliceHandler(ShapeHandler):
         else:
             for i, s, e, t in zip(axes, starts, ends, steps):
                 if all(is_literal(value) for value in (new_sympy_shape[i], s, e, t)):
-                    size = int(new_sympy_shape[i])
-                    # Python drops a start before the axis when going backwards, ONNX moves it to the first element
-                    start, stop, step = slice(max(int(s), -size), int(e), int(t)).indices(size)
-                    new_sympy_shape[i] = len(range(start, stop, step))
+                    new_sympy_shape[i] = slice_size(new_sympy_shape[i], s, e, t)
                     continue
 
                 # A start or end before the axis is moved to its beginning. The last element is assumed to exist,
                 # so an index of -1 needs no limit.
+                bounds = (s, e)
                 lowest_end = 0 if t > 0 else -1
                 open_start = is_literal(s) and s <= -ctx.int_max_
                 limit_start, limit_end = (is_literal(index) and -ctx.int_max_ < index < -1 for index in (s, e))
@@ -189,7 +208,15 @@ class SliceHandler(ShapeHandler):
                     # The axis may be empty, and then there is nothing to slice
                     new_sympy_shape[i] = ctx.new_symbolic_dim_from_output(node, 0, i)
                     continue
-                new_sympy_shape[i] = max(0, new_dim) if is_literal(new_dim) else sympy.Max(0, new_dim)
+                new_dim = max(0, new_dim) if is_literal(new_dim) else sympy.Max(0, new_dim)
+                if (
+                    is_literal(new_dim)
+                    and not all(is_literal(bound) for bound in bounds)
+                    and not has_size_on_short_axes(new_dim, new_sympy_shape[i], *bounds, t)
+                ):
+                    # Computed bounds can lie outside a short axis, and then the size is not a constant
+                    new_dim = ctx.new_symbolic_dim_from_output(node, 0, i)
+                new_sympy_shape[i] = new_dim
 
             ctx.update_computed_dims(new_sympy_shape)
 

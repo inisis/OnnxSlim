@@ -36,6 +36,10 @@ class SlicePatternMatcher(PatternMatcher):
                 user.op == "Slice" and all(isinstance(input, gs.Constant) for input in list(user.inputs)[1:])
                 for user in first_slice_node_users
             ):
+                # The merged slices are all added to the graph being fused, so every user has to be in it.
+                if self.node_ids is not None and any(id(user) not in self.node_ids for user in first_slice_node_users):
+                    return match_case
+
                 first_slice_node_starts = first_slice_node_inputs[1].values.tolist()
                 first_slice_node_ends = first_slice_node_inputs[2].values.tolist()
                 first_slice_node_axes = first_slice_node_inputs[3].values.tolist()

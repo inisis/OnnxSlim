@@ -7,7 +7,14 @@ from onnx import helper
 
 from ...base import ShapeHandler
 from ...registry import register_shape_handler
-from ...utils import as_list, get_attribute, get_opset, handle_negative_axis
+from ...utils import (
+    as_list,
+    get_attribute,
+    get_opset,
+    get_shape_from_sympy_shape,
+    handle_negative_axis,
+    is_literal,
+)
 
 
 class UnsqueezeHandler(ShapeHandler):
@@ -28,17 +35,36 @@ class UnsqueezeHandler(ShapeHandler):
             axes = ctx.try_get_value(node, 1)
             assert get_attribute(node, "axes") is None
 
-        output_rank = len(input_shape) + len(axes)
-        axes = [handle_negative_axis(a, output_rank) for a in axes]
+        propagate_data = True
+        if axes is None or not all(is_literal(axis) for axis in axes):
+            shape = ctx.try_get_shape(node, 1)
+            count = shape[0] if shape and len(shape) == 1 else None
+            if input_shape is None or type(count) is not int or count < 0:
+                # Native inference can drop a declared output when the rank is unknown.
+                tensor_type = ctx.known_vi_[node.output[0]].type.tensor_type
+                for output in ctx.out_mp_.graph.output:
+                    if output.name == node.output[0] and output.type.tensor_type.HasField("shape"):
+                        tensor_type.shape.CopyFrom(output.type.tensor_type.shape)
+                        break
+                return
 
-        input_axis = 0
-        output_shape = []
-        for i in range(output_rank):
-            if i in axes:
-                output_shape.append(1)
+            # Unsqueeze forbids repeated axes. Their count fixes the rank, but
+            # the inserted dimensions may move between runs.
+            output_rank = len(input_shape) + count
+            if count == 0:
+                output_shape = input_shape
+            elif not input_shape:
+                output_shape = [1] * count
             else:
-                output_shape.append(input_shape[input_axis])
-                input_axis += 1
+                # Forwarding the flat input data would turn this runtime-dependent
+                # tensor into an initializer of the wrong rank.
+                propagate_data = False
+                output_shape = get_shape_from_sympy_shape(ctx.new_symbolic_shape(output_rank, node))
+        else:
+            output_rank = len(input_shape) + len(axes)
+            axes = [handle_negative_axis(a, output_rank) for a in axes]
+            dims = iter(input_shape)
+            output_shape = [1 if i in axes else next(dims) for i in range(output_rank)]
 
         vi = ctx.known_vi_[node.output[0]]
         vi.CopyFrom(
@@ -48,6 +74,8 @@ class UnsqueezeHandler(ShapeHandler):
                 output_shape,
             )
         )
+        if not propagate_data:
+            return
         ctx.pass_on_sympy_data(node)
         # A scalar becomes a 1-D tensor here, and consumers such as Reshape iterate over its value.
         name = node.output[0]

@@ -16,7 +16,7 @@ class OnnxSlimKwargs(TypedDict, total=False):
     outputs: List[str]
     no_shape_infer: bool
     skip_optimizations: List[str]
-    dtype: Literal["float16", "float32", "uint8", "int8"]
+    dtype: Literal["fp16", "fp32", "float16", "float32"]
     skip_fusion_patterns: List[str]
     size_threshold: int
     inspect: bool
@@ -110,7 +110,11 @@ class ModificationArguments:
         },
     )
     dtype: Optional[str] = field(
-        default=None, metadata={"help": "convert data format to fp16 or fp32.", "choices": ["fp16", "fp32"]}
+        default=None,
+        metadata={
+            "help": "convert data format to fp16 or fp32, float16 and float32 are accepted as aliases.",
+            "choices": ["fp16", "fp32", "float16", "float32"],
+        },
     )
     save_as_external_data: bool = field(
         default=False, metadata={"help": "split onnx as model and weight, default False."}

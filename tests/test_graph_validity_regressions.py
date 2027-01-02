@@ -614,6 +614,86 @@ class TestGraphValidityRegressions(unittest.TestCase):
                 session = ort.InferenceSession(optimized.SerializeToString(), providers=["CPUExecutionProvider"])
                 np.testing.assert_allclose(expected, session.run(None, feeds))
 
+    def test_weight_tying_keeps_constants_with_reused_names(self):
+        """Two branches can use the same names for different tensors."""
+
+        def branch(output, nodes, **initializers):
+            return helper.make_graph(
+                nodes,
+                output,
+                [],
+                [helper.make_tensor_value_info(output, TensorProto.FLOAT, [2])],
+                [helper.make_tensor(key, TensorProto.FLOAT, [2], value) for key, value in initializers.items()],
+            )
+
+        def scale_and_shift(output, scale, offset):
+            nodes = [
+                helper.make_node("Mul", ["X", "scale"], ["scaled"]),
+                helper.make_node("Add", ["scaled", "offset"], [output]),
+            ]
+            return branch(output, nodes, scale=scale, offset=offset)
+
+        computed = [helper.make_node("Mul", ["X", "W"], ["T"]), helper.make_node("Neg", ["T"], ["A"])]
+        constant = [helper.make_node("Mul", ["X", "T"], ["B"])]
+        cases = {
+            "constants": (scale_and_shift("A", [1, 2], [3, 3]), scale_and_shift("B", [3, 3], [5, 1])),
+            "constant and node output": (branch("A", computed, W=[2, 3]), branch("B", constant, T=[2, 3])),
+        }
+        for name, branches in cases.items():
+            for then_branch, else_branch in (branches, branches[::-1]):
+                with self.subTest(name=name, then_branch=then_branch.name):
+                    model = make_model(
+                        "reused-names",
+                        [
+                            helper.make_node("ReduceSum", ["X"], ["sum"], keepdims=0),
+                            helper.make_node("Greater", ["sum", "zero"], ["cond"]),
+                            helper.make_node("If", ["cond"], ["Y"], then_branch=then_branch, else_branch=else_branch),
+                        ],
+                        [("X", [2])],
+                        [("Y", TensorProto.FLOAT, [2])],
+                        {"zero": np.array(0, dtype=np.float32)},
+                    )
+                    self.assert_slim_preserves(model, {"X": np.array([1, 2], dtype=np.float32)})
+                    self.assert_slim_preserves(model, {"X": np.array([-1, -2], dtype=np.float32)})
+
+    def test_weight_tying_keeps_loop_constants_with_reused_names(self):
+        """Two Loop bodies can use the same names for different tensors."""
+
+        def body(name, scale, offset):
+            return helper.make_graph(
+                [
+                    helper.make_node("Identity", ["cond_in"], ["cond_out"]),
+                    helper.make_node("Mul", ["state_in", "scale"], ["scaled"]),
+                    helper.make_node("Add", ["scaled", "offset"], ["state_out"]),
+                ],
+                name,
+                [
+                    helper.make_tensor_value_info("iteration", TensorProto.INT64, []),
+                    helper.make_tensor_value_info("cond_in", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("state_in", TensorProto.FLOAT, [2]),
+                ],
+                [
+                    helper.make_tensor_value_info("cond_out", TensorProto.BOOL, []),
+                    helper.make_tensor_value_info("state_out", TensorProto.FLOAT, [2]),
+                ],
+                [
+                    helper.make_tensor("scale", TensorProto.FLOAT, [2], scale),
+                    helper.make_tensor("offset", TensorProto.FLOAT, [2], offset),
+                ],
+            )
+
+        model = make_model(
+            "reused-names-in-loops",
+            [
+                helper.make_node("Loop", ["trips", "", "X"], ["A"], body=body("first", [1, 2], [3, 3])),
+                helper.make_node("Loop", ["trips", "", "X"], ["B"], body=body("second", [3, 3], [5, 1])),
+            ],
+            [("X", [2])],
+            [("A", TensorProto.FLOAT, [2]), ("B", TensorProto.FLOAT, [2])],
+            {"trips": np.array(2, dtype=np.int64)},
+        )
+        self.assert_slim_preserves(model, {"X": np.array([1, 2], dtype=np.float32)})
+
     def test_subexpression_elimination_keeps_independent_random_draws(self):
         # Two RandomNormalLike nodes on the same input are two independent samples.
         shape = [1, 8]

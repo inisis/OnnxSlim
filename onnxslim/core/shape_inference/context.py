@@ -102,12 +102,19 @@ class InferenceContext:
     def preprocess(self):
         """Initialize data structures from the model."""
         self.graph_inputs_ = {i.name: i for i in list(self.out_mp_.graph.input)}
-        self.initializers_ = {i.name: i for i in self.out_mp_.graph.initializer}
-        self.known_vi_ = {i.name: i for i in list(self.out_mp_.graph.input)}
+        # From IR 4 on, an initializer listed as an input is an overridable
+        # default. Keep the input's declared shape and don't fold its value
+        # through intermediate nodes such as Add or Cast.
+        self.initializers_ = {
+            i.name: i
+            for i in self.out_mp_.graph.initializer
+            if self.out_mp_.ir_version < 4 or i.name not in self.graph_inputs_
+        }
+        self.known_vi_ = self.graph_inputs_.copy()
         self.known_vi_.update(
             {
                 i.name: helper.make_tensor_value_info(i.name, i.data_type, list(i.dims))
-                for i in self.out_mp_.graph.initializer
+                for i in self.initializers_.values()
             }
         )
         self.known_vi_.update({i.name: i for i in list(self.out_mp_.graph.output)})

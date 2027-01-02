@@ -35,7 +35,7 @@ def slice_size(size, start, end, step) -> int:
 def has_size_on_short_axes(expected, dim, start, end, step) -> bool:
     """Check with small values for the symbols that a slice with computed bounds has the expected size."""
     # The larger values give short axes too, when the input was downsampled
-    for value in (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128):
+    for value in (0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128):
         size, first, last = values = [
             expr.subs(dict.fromkeys(expr.free_symbols, value)) for expr in map(sympy.sympify, (dim, start, end))
         ]

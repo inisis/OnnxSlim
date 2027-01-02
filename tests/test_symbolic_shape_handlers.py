@@ -1124,12 +1124,12 @@ def test_slice_of_one_element_with_computed_bounds_keeps_its_size(divisor, start
     assert shapes["sliced"] == [1, 3]
 
 
-@pytest.mark.parametrize("length", ["M", 5])
-def test_slim_slices_with_bounds_from_another_input_like_onnxruntime(length):
-    """The bounds ``N - 4`` and ``N`` can lie outside an axis that does not depend on N."""
+@pytest.mark.parametrize("length, start", [("M", -4), (5, -4), (200, -1)])
+def test_slim_slices_with_bounds_from_another_input_like_onnxruntime(length, start):
+    """The bounds ``N + start`` and ``N`` can lie outside an axis that does not depend on N, which may also be 0."""
     import onnxruntime as ort
 
-    model = computed_slice_model(1, -4, 0, 1)
+    model = computed_slice_model(1, start, 0, 1)
     model.graph.node[0].input[0] = "other"
     model.graph.input[0].CopyFrom(helper.make_tensor_value_info("x", TensorProto.FLOAT, [length, 3]))
     model.graph.input.append(helper.make_tensor_value_info("other", TensorProto.FLOAT, ["N"]))
@@ -1138,8 +1138,9 @@ def test_slim_slices_with_bounds_from_another_input_like_onnxruntime(length):
         for m in (model, onnxslim.slim(copy.deepcopy(model)))
     )
 
-    for size in (1, 3, 5, 7, 12):
-        feeds = {"x": np.arange(15, dtype=np.float32).reshape(5, 3), "other": np.zeros(size, dtype=np.float32)}
+    rows = 5 if length == "M" else length
+    for size in (0, 1, 3, 5, 7, 12):
+        feeds = {"x": np.arange(3 * rows, dtype=np.float32).reshape(rows, 3), "other": np.zeros(size, dtype=np.float32)}
         np.testing.assert_array_equal(slimmed.run(None, feeds)[0], original.run(None, feeds)[0])
 
 

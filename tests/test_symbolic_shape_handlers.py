@@ -1303,6 +1303,50 @@ def test_squeeze_13_preserves_declared_shape_for_empty_or_symbolic_axes_length(
     assert value_info_shape(inferred.graph.output[0]) == declared_shape
 
 
+@pytest.mark.parametrize(
+    "op_type,opset,scale_type,output_type",
+    [
+        ("QuantizeLinear", 21, TensorProto.FLOAT, TensorProto.INT8),
+        ("QuantizeLinear", 21, TensorProto.FLOAT, TensorProto.UINT16),
+        ("DequantizeLinear", 23, TensorProto.FLOAT, TensorProto.FLOAT16),
+        ("DequantizeLinear", 23, TensorProto.FLOAT16, TensorProto.FLOAT),
+    ],
+)
+def test_quantization_output_dtype_sets_the_output_type(op_type, opset, scale_type, output_type):
+    import onnxruntime as ort
+
+    if onnx.defs.onnx_opset_version() < opset:
+        pytest.skip(f"{op_type} has no output_dtype before opset {opset}")
+    input_type = TensorProto.FLOAT if op_type == "QuantizeLinear" else TensorProto.INT8
+    graph = helper.make_graph(
+        [
+            helper.make_node(op_type, ["X", "scale"], ["converted"], output_dtype=output_type),
+            helper.make_node("Flatten", ["converted"], ["Y"]),
+        ],
+        op_type,
+        [helper.make_tensor_value_info("X", input_type, ["N", 3])],
+        [helper.make_tensor_value_info("Y", output_type, ["N", 3])],
+        [helper.make_tensor("scale", scale_type, [], [0.5])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=10)
+    data = np.array([[1, 2, 3], [-4, 5, 6]], dtype=np.float32 if op_type == "QuantizeLinear" else np.int8)
+
+    slimmed = onnxslim.slim(copy.deepcopy(model))
+    for candidate in (model, slimmed):
+        onnx.checker.check_model(candidate, full_check=True)
+    types = {info.name: info.type.tensor_type.elem_type for info in slimmed.graph.value_info}
+    assert types["converted"] == output_type
+
+    if op_type == "DequantizeLinear" and version.parse(ort.__version__) < version.parse("1.31"):
+        return  # Older versions can't run the original model either.
+    results = []
+    for candidate in (model, slimmed):
+        session = ort.InferenceSession(candidate.SerializeToString(), providers=["CPUExecutionProvider"])
+        results.append(session.run(None, {"X": data})[0])
+    np.testing.assert_array_equal(*results)
+    assert results[0].dtype == results[1].dtype
+
+
 @pytest.mark.parametrize("name", ["ReduceProd", "Flatten", "ReduceMean"])
 def test_local_function_shape_uses_body_instead_of_builtin_name(name):
     """The local function always reduces axis 1, regardless of its name."""

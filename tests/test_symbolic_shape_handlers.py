@@ -1331,9 +1331,16 @@ def test_quantization_output_dtype_sets_the_output_type(op_type, opset, scale_ty
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)], ir_version=10)
     data = np.array([[1, 2, 3], [-4, 5, 6]], dtype=np.float32 if op_type == "QuantizeLinear" else np.int8)
 
-    results = []
-    for candidate in (model, onnxslim.slim(copy.deepcopy(model))):
+    slimmed = onnxslim.slim(copy.deepcopy(model))
+    for candidate in (model, slimmed):
         onnx.checker.check_model(candidate, full_check=True)
+    types = {info.name: info.type.tensor_type.elem_type for info in slimmed.graph.value_info}
+    assert types["converted"] == output_type
+
+    if op_type == "DequantizeLinear" and version.parse(ort.__version__) < version.parse("1.31"):
+        return  # Older versions can't run the original model either.
+    results = []
+    for candidate in (model, slimmed):
         session = ort.InferenceSession(candidate.SerializeToString(), providers=["CPUExecutionProvider"])
         results.append(session.run(None, {"X": data})[0])
     np.testing.assert_array_equal(*results)
